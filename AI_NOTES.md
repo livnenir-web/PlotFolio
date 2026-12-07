@@ -111,6 +111,14 @@ renderer (no charting library), Glide Data Grid for the sheet, mathjs for formul
   batch them into a single `mutate`.
 - **Multi-selection**: `ui.selection` is the primary object, `ui.multi` the others. Inspector edits go to all
   co-selected objects of the same kind through the `upd` helpers; group membership lives in `graph.groups`.
+  Rule from Nir (2026-12-01): every command acts on the whole selection, never on the primary object alone. Check
+  `multi` (or the list's own picked rows) before a single-object branch: Delete (`deleteSelection`), the order
+  commands (`movePlots` / `moveShapes` in the store), the inspector's Delete / Order buttons, and drags in lists —
+  `reorderRow(…, companions)` with `moveItems` / `stepItems` in `src/ui/reorder.ts` move the picked rows as one
+  block (Plots list: also the arrows and the Visible checkbox; sheet: dragging one of several selected column
+  headers, `moveColumns`, with the selection read at pointer-down because the grid narrows it on press).
+  Shapes and texts are matched by layer id + id: a duplicated layer keeps the ids of its objects.
+  The grid theme needs plain rgba colors (`tint` in `gridTheme.ts`): it cannot read `color-mix()`.
 - **Multi-window**: labels are `main`, `project-<id>`, and pop-outs `<parent>--graph-<id>` / `--sheet-<id>`. Anything
   emitted to a window must use the parent/current label. Menu listeners act only when the window is focused.
 - **Exports**: `GraphSvg` without `interactive` must produce the same markup as before your change unless the

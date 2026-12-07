@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { newGraph, newLayer, newPlot, newProject } from "./defaults";
 import type { Graph, Project } from "./types";
-import { createGroup, extendGroup, groupColorList, groupMembers, moveGroup, placeBlock, placeInGroup, plotBlocks, setGroupShown, shadeOf, stepPlot, tidyGroups, ungroup } from "./plotGroups";
+import { createGroup, extendGroup, groupColorList, groupMembers, moveGroup, placeBlock, placeInGroup, plotBlocks, setGroupShown, shadeOf, stepPlot, stepPlots, tidyGroups, ungroup } from "./plotGroups";
 import { useStore } from "./store";
 import { buildUpUnits } from "../graph/animation";
 import { defaultAnimation } from "./defaults";
@@ -94,6 +94,42 @@ describe("curve groups", () => {
     placeBlock(g, l, 5, 0);
     expect(names(g)).toBe("b c a ref");
     expect(plotBlocks(g, l).length).toBe(2);
+  });
+
+  it("moves several selected plots together", () => {
+    const { g } = setup(2);
+    const l = g.layers[0];
+    const set = (...which: string[]) => new Set(g.layers.flatMap((_, i) => ids(g, i, which)));
+    // no groups: a and b step past c together, in both panels, and stop at the end
+    for (const layer of g.layers) stepPlots(g, layer, set("a", "b"), 1);
+    expect(names(g)).toBe("c a b ref");
+    expect(names(g, 1)).toBe("c a b ref");
+    stepPlots(g, l, set("a", "b"), "front");
+    expect(names(g)).toBe("c ref a b");
+    stepPlots(g, l, set("ref", "b"), "back");
+    expect(names(g)).toBe("ref b c a");
+    // drag: ref dropped at the end with c selected too
+    placeBlock(g, l, 0, 3, set("ref", "c"));
+    expect(names(g)).toBe("b a ref c");
+    // an unselected row dragged moves alone
+    placeBlock(g, l, 0, 3, set("ref", "c"));
+    expect(names(g)).toBe("a ref c b");
+    // with a group [a ref c]: its selected curves move inside it, a wholly selected group moves as a block
+    const id = createGroup(g, ids(g, 0, ["a", "ref", "c"]), "S");
+    stepPlots(g, l, set("a", "ref"), 1);
+    expect(names(g)).toBe("c a ref b");
+    stepPlots(g, l, set("a", "ref", "c"), 1);
+    expect(names(g)).toBe("b c a ref");
+    placeInGroup(g, l, ids(g, 0, ["ref"])[0], 0, set("ref", "c"));
+    expect(names(g)).toBe("b c ref a");
+    expect(groupMembers(g, id).filter((m) => m.layer === l).length).toBe(3);
+    // the store moves the selected plots of every layer in one undo step
+    const { p, g: g2 } = setup(2);
+    useStore.getState().resetProject(p);
+    useStore.getState().movePlots(g2.id, [...ids(g2, 0, ["a", "b"]), ...ids(g2, 1, ["a"])], "front");
+    const now = useStore.getState().project.graphs[0];
+    expect(names(now)).toBe("c ref a b");
+    expect(names(now, 1)).toBe("b c ref a");
   });
 
   it("hides a group and brings back the curves that were shown", () => {

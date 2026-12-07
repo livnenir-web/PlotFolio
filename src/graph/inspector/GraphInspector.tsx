@@ -1194,8 +1194,20 @@ function PlotInspector({ graph, layer, plot }: { graph: Graph; layer: Layer; plo
           </Row>
         )}
         <Row label="">
-          <button className="btn small" onClick={() => st.getState().deletePlot(graph.id, layer.id, plot.id)}>
-            Remove plot
+          <button
+            className="btn small"
+            title={others.length ? "Remove all the selected plots from the figure (their data stays in the sheet)" : "Remove this plot from the figure (its data stays in the sheet)"}
+            onClick={() => {
+              if (!others.length) return st.getState().deletePlot(graph.id, layer.id, plot.id);
+              void confirmDialog(`Remove the ${others.length + 1} selected plots from the figure?`).then((ok) => {
+                if (!ok) return;
+                const ids = new Set([plot.id, ...others.map((x) => x.plotId)]);
+                st.getState().updateGraph(graph.id, (g) => g.layers.forEach((l) => l.plots.some((p) => ids.has(p.id)) && (l.plots = l.plots.filter((p) => !ids.has(p.id)))));
+                st.getState().setSelection({ kind: "canvas", graphId: graph.id });
+              });
+            }}
+          >
+            {others.length ? `Remove ${others.length + 1} plots` : "Remove plot"}
           </button>
         </Row>
       </Group>
@@ -1431,6 +1443,22 @@ function ShapeInspector({ graph, layer, shape }: { graph: Graph; layer: Layer; s
           }
         })
       : st.getState().updateShape(graph.id, layer.id, shape.id, fn);
+  // order, "Behind the data" and Delete apply to every selected shape, whatever its kind
+  const allShapes = [{ layerId: layer.id, shapeId: shape.id }, ...coShapes];
+  const updAll = (fn: (s: Shape) => void) =>
+    st.getState().updateGraph(graph.id, (g) => {
+      for (const t of allShapes) {
+        const sh = g.layers.find((l) => l.id === t.layerId)?.shapes?.find((x) => x.id === t.shapeId);
+        if (sh) fn(sh);
+      }
+    });
+  const order = (delta: 1 | -1 | "front" | "back") => (coShapes.length ? st.getState().moveShapes(graph.id, allShapes, delta) : st.getState().moveShape(graph.id, layer.id, shape.id, delta));
+  const removeAll = () => {
+    if (!coShapes.length) return st.getState().deleteShape(graph.id, layer.id, shape.id);
+    const keys = new Set(allShapes.map((t) => t.layerId + ":" + t.shapeId));
+    st.getState().updateGraph(graph.id, (g) => g.layers.forEach((l) => l.shapes?.some((x) => keys.has(l.id + ":" + x.id)) && (l.shapes = l.shapes.filter((x) => !keys.has(l.id + ":" + x.id)))));
+    st.getState().setSelection({ kind: "canvas", graphId: graph.id });
+  };
   const isBracket = shape.kind === "bracket";
   const isLine = shape.kind === "line" || shape.kind === "arrow" || isBracket;
   const isImage = shape.kind === "image";
@@ -1766,18 +1794,18 @@ function ShapeInspector({ graph, layer, shape }: { graph: Graph; layer: Layer; s
       )}
       <Group title="Order">
         <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
-          <button className="btn small" onClick={() => st.getState().moveShape(graph.id, layer.id, shape.id, 1)}>Bring forward</button>
-          <button className="btn small" onClick={() => st.getState().moveShape(graph.id, layer.id, shape.id, -1)}>Send backward</button>
-          <button className="btn small" onClick={() => st.getState().moveShape(graph.id, layer.id, shape.id, "front")}>To front</button>
-          <button className="btn small" onClick={() => st.getState().moveShape(graph.id, layer.id, shape.id, "back")}>To back</button>
+          <button className="btn small" onClick={() => order(1)}>Bring forward</button>
+          <button className="btn small" onClick={() => order(-1)}>Send backward</button>
+          <button className="btn small" onClick={() => order("front")}>To front</button>
+          <button className="btn small" onClick={() => order("back")}>To back</button>
         </div>
         <Row label="">
-          <CheckField label="Behind the data (under the plots)" checked={!!shape.behindData} onChange={(v) => upd((s) => void (s.behindData = v))} />
+          <CheckField label="Behind the data (under the plots)" checked={!!shape.behindData} onChange={(v) => updAll((s) => void (s.behindData = v))} />
         </Row>
       </Group>
       <Group>
-        <button className="btn small" onClick={() => st.getState().deleteShape(graph.id, layer.id, shape.id)}>
-          Delete {title.toLowerCase()}
+        <button className="btn small" onClick={removeAll}>
+          {coShapes.length ? `Delete the ${coShapes.length + 1} shapes` : `Delete ${title.toLowerCase()}`}
         </button>
       </Group>
     </InspectorPanel>
@@ -1840,8 +1868,15 @@ function TextInspector({ graph, layer, text }: { graph: Graph; layer: Layer; tex
         <FontFields style={text.style} onChange={(p) => upd((t) => void Object.assign(t.style, p))} />
       </Group>
       <Group>
-        <button className="btn small" onClick={() => st.getState().updateLayer(graph.id, layer.id, (l) => void (l.texts = l.texts.filter((x) => x.id !== text.id)))}>
-          Delete text
+        <button
+          className="btn small"
+          onClick={() => {
+            const keys = new Set([{ layerId: layer.id, textId: text.id }, ...coTexts].map((t) => t.layerId + ":" + t.textId));
+            st.getState().updateGraph(graph.id, (g) => g.layers.forEach((l) => l.texts.some((x) => keys.has(l.id + ":" + x.id)) && (l.texts = l.texts.filter((x) => !keys.has(l.id + ":" + x.id)))));
+            if (coTexts.length) st.getState().setSelection({ kind: "canvas", graphId: graph.id });
+          }}
+        >
+          {coTexts.length ? `Delete the ${coTexts.length + 1} texts` : "Delete text"}
         </button>
       </Group>
     </InspectorPanel>

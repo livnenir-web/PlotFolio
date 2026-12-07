@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CompactSelection, DataEditor, GridCellKind, type DataEditorRef, type EditableGridCell, type GridCell, type GridColumn, type GridSelection, type Item, type Rectangle, type Theme, type CustomCell, type CustomRenderer } from "@glideapps/glide-data-grid";
 import "@glideapps/glide-data-grid/dist/index.css";
-import { useStore, type CellEdit } from "../model/store";
+import { oneUndoStep, useStore, type CellEdit } from "../model/store";
 import type { CellValue, Column, Designation, Sheet } from "../model/types";
 import { columnLetter } from "../model/defaults";
 import { sheetRowCount } from "../formula/engine";
@@ -130,6 +130,11 @@ export function SheetView({ sheet }: { sheet: Sheet }) {
   const setSelection = useStore((s) => s.setSelection);
   const ref = useRef<DataEditorRef>(null);
   const [gridSel, setGridSel] = useState<GridSelection>({ columns: CompactSelection.empty(), rows: CompactSelection.empty() });
+  // The columns selected when the mouse went down: the grid narrows the selection to the pressed column before a
+  // drag starts, and a drag of one of several selected columns is meant for all of them (onColumnMoved).
+  const gridSelRef = useRef(gridSel);
+  gridSelRef.current = gridSel;
+  const pressedCols = useRef<number[]>([]);
   const [menu, openMenu] = useContextMenu();
   const [curCol, setCurCol] = useState<number>(0);
   const [headerHover, setHeaderHover] = useState<{ col: number; x: number; y: number } | null>(null);
@@ -404,7 +409,7 @@ export function SheetView({ sheet }: { sheet: Sheet }) {
       if (!c) return [{ label: "Add column", onSelect: () => state.ensureColumns(sheet.id, idx + 1) }];
       const selCols = gridSel.columns.toArray().map((x) => x - 1).filter((x) => x >= 0 && x < sheet.columns.length);
       const targets = selCols.includes(idx) ? selCols : [idx];
-      const setDes = (d: Designation) => targets.forEach((i) => state.updateColumn(sheet.id, sheet.columns[i].id, { designation: d }));
+      const setDes = (d: Designation) => oneUndoStep(() => targets.forEach((i) => state.updateColumn(sheet.id, sheet.columns[i].id, { designation: d })));
       const desItem = (d: Designation, label: string): MenuItem => ({ label, checked: c.designation === d, onSelect: () => setDes(d) });
       return [
         { type: "label", label: `Column ${columnLetter(idx)}${c.longName ? " · " + c.longName : ""}` },
@@ -419,8 +424,8 @@ export function SheetView({ sheet }: { sheet: Sheet }) {
         { type: "sep" },
         { label: "Insert column before", onSelect: () => state.addColumn(sheet.id, idx) },
         { label: "Insert column after", onSelect: () => state.addColumn(sheet.id, idx + 1) },
-        { label: "Duplicate column", onSelect: () => state.duplicateColumn(sheet.id, idx) },
-        { label: "Clear column", onSelect: () => state.clearColumns(sheet.id, targets) },
+        { label: targets.length > 1 ? `Duplicate ${targets.length} columns` : "Duplicate column", onSelect: () => state.duplicateColumns(sheet.id, targets) },
+        { label: targets.length > 1 ? `Clear ${targets.length} columns` : "Clear column", onSelect: () => state.clearColumns(sheet.id, targets) },
         { label: targets.length > 1 ? `Delete ${targets.length} columns` : "Delete column", onSelect: () => state.deleteColumns(sheet.id, targets) },
         { type: "sep" },
         { label: "Sort ascending", onSelect: () => state.sortByColumn(sheet.id, idx, false) },
@@ -487,10 +492,22 @@ export function SheetView({ sheet }: { sheet: Sheet }) {
   const onColumnMoved = useCallback(
     (from: number, to: number) => {
       if (from === 0 || to === 0) return;
-      if (from - 1 >= sheet.columns.length) return;
-      st.getState().moveColumn(sheet.id, from - 1, Math.min(to - 1, sheet.columns.length - 1));
+      const n = sheet.columns.length;
+      if (from - 1 >= n) return;
+      const target = Math.min(to - 1, n - 1);
+      // several columns selected and one of them dragged: they all move, as one block that stays selected
+      const picked = pressedCols.current.map((c) => c - 1).filter((c) => c >= 0 && c < n);
+      if (picked.length > 1 && picked.includes(from - 1)) {
+        st.getState().moveColumns(sheet.id, from - 1, target, picked);
+        const all = Array.from({ length: n }, (_, i) => i);
+        const start = all.filter((i) => i !== from - 1).slice(0, target).filter((i) => !picked.includes(i)).length;
+        // after the grid's own selection of the dragged column
+        window.setTimeout(() => onGridSelectionChange({ columns: CompactSelection.fromSingleSelection([start + 1, start + 1 + picked.length]), rows: CompactSelection.empty() }), 0);
+        return;
+      }
+      st.getState().moveColumn(sheet.id, from - 1, target);
     },
-    [sheet.id, sheet.columns.length, st],
+    [sheet.id, sheet.columns.length, st, onGridSelectionChange],
   );
 
   const getRowThemeOverride = useCallback(
@@ -521,7 +538,7 @@ export function SheetView({ sheet }: { sheet: Sheet }) {
   return (
     <div className="sheet">
       <FormulaBar sheet={sheet} colIndex={curCol} inputRef={formulaRef} />
-      <div className="grid">
+      <div className="grid" onPointerDownCapture={() => (pressedCols.current = gridSelRef.current.columns.toArray())}>
         <DataEditor
           ref={ref}
           width="100%"

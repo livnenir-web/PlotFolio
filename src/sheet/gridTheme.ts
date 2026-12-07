@@ -6,11 +6,23 @@ function cssVar(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
+/**
+ * A "#rrggbb" color at an opacity, as rgba(): the grid mixes the selection tint into cell backgrounds itself and
+ * cannot read the page's color-mix() value of --accent-bg (the cells came out black).
+ */
+function tint(hex: string, alpha: number): string {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return `rgba(43,111,214,${alpha})`;
+  const n = parseInt(m[1], 16);
+  return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${alpha})`;
+}
+
 export function computeGridTheme(): Partial<Theme> {
   const dark = useAppearance.getState().dark;
+  const accentBg = tint(cssVar("--accent") || "#2b6fd6", 0.13); // --accent-bg in styles.css
   return {
     accentColor: cssVar("--accent") || "#2b6fd6",
-    accentLight: cssVar("--accent-bg") || "rgba(43,111,214,0.13)",
+    accentLight: accentBg,
     textDark: cssVar("--text") || "#1d1d1f",
     textMedium: cssVar("--text-2") || "#6e6e73",
     textLight: cssVar("--text-3") || "#a8a8ad",
@@ -26,7 +38,7 @@ export function computeGridTheme(): Partial<Theme> {
     borderColor: dark ? "rgba(255,255,255,0.10)" : "rgba(0,0,0,0.09)",
     horizontalBorderColor: dark ? "rgba(255,255,255,0.07)" : "rgba(0,0,0,0.06)",
     bgBubble: cssVar("--bg-2"),
-    bgBubbleSelected: cssVar("--accent-bg"),
+    bgBubbleSelected: accentBg,
     linkColor: cssVar("--accent"),
     cellHorizontalPadding: 6,
     cellVerticalPadding: 2,

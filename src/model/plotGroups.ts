@@ -6,6 +6,7 @@ import { PALETTES } from "./palettes";
 import { setPlotShown } from "./figure";
 import { uid, uniqueName } from "./defaults";
 import { colorAt } from "../graph/colormaps";
+import { moveItems, stepItems } from "../ui/reorder";
 
 /** Colormaps offered for a group, with the part of the map that reads well as line colors on white. */
 export const GROUP_GRADIENTS: { name: ColormapName; label: string; from: number; to: number }[] = [
@@ -177,23 +178,44 @@ export function plotBlocks(graph: Graph, layer: Layer): { group: PlotGroup | nul
   return out;
 }
 
-/** Move a block of the plot list (a plot outside any group, or a whole group) from place `from` to place `to` among the blocks. */
-export function placeBlock(graph: Graph, layer: Layer, from: number, to: number): void {
+/** A block that moves as one with the picked plots: a picked plot outside any group, or a group with all its curves picked. */
+const blockPicked = (b: { plots: Plot[] }, picked: ReadonlySet<string>) => b.plots.every((p) => picked.has(p.id));
+
+/**
+ * Move a block of the plot list (a plot outside any group, or a whole group) from place `from` to place `to` among
+ * the blocks. With `picked` plot ids, the other picked blocks go along and end next to it, in their order.
+ */
+export function placeBlock(graph: Graph, layer: Layer, from: number, to: number, picked?: ReadonlySet<string>): void {
   const blocks = plotBlocks(graph, layer);
   if (from < 0 || from >= blocks.length) return;
-  const [b] = blocks.splice(from, 1);
-  blocks.splice(Math.max(0, Math.min(blocks.length, to)), 0, b);
-  layer.plots = blocks.flatMap((x) => x.plots);
+  const along = picked && blockPicked(blocks[from], picked) ? picked : null;
+  layer.plots = moveItems(blocks, from, to, (b) => !!along && blockPicked(b, along)).flatMap((x) => x.plots);
 }
 
-/** Move a curve of a group to place `to` among the curves of its group in this layer. */
-export function placeInGroup(graph: Graph, layer: Layer, plotId: string, to: number): void {
+/**
+ * Move a curve of a group to place `to` among the curves of its group in this layer. With `picked` plot ids, the
+ * other picked curves of the group go along.
+ */
+export function placeInGroup(graph: Graph, layer: Layer, plotId: string, to: number, picked?: ReadonlySet<string>): void {
   const blocks = plotBlocks(graph, layer);
   const b = blocks.find((x) => x.group && x.plots.some((p) => p.id === plotId));
   if (!b) return;
-  const [p] = b.plots.splice(b.plots.findIndex((x) => x.id === plotId), 1);
-  b.plots.splice(Math.max(0, Math.min(b.plots.length, to)), 0, p);
+  const from = b.plots.findIndex((x) => x.id === plotId);
+  const along = picked?.has(plotId) ? picked : null;
+  b.plots = moveItems(b.plots, from, to, (p) => !!along && along.has(p.id));
   layer.plots = blocks.flatMap((x) => x.plots);
+}
+
+/**
+ * Move several plots of a layer together in its drawing order, keeping their order among themselves: curves of a
+ * group move among the curves of their group, plots outside any group (and groups with all their curves picked)
+ * move past the neighboring plot or group.
+ */
+export function stepPlots(graph: Graph, layer: Layer, plotIds: ReadonlySet<string>, delta: 1 | -1 | "front" | "back"): void {
+  if (!layer.plots.some((p) => plotIds.has(p.id))) return;
+  const blocks = plotBlocks(graph, layer);
+  for (const b of blocks) if (b.group && !blockPicked(b, plotIds)) b.plots = stepItems(b.plots, (p) => plotIds.has(p.id), delta);
+  layer.plots = stepItems(blocks, (b) => blockPicked(b, plotIds), delta).flatMap((x) => x.plots);
 }
 
 /** Move a whole group one place in the drawing order of a layer (past the neighboring plot or group). */

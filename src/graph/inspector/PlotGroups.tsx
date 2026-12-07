@@ -96,63 +96,79 @@ export function PlotList({ graph, layer }: { graph: Graph; layer: Layer }) {
   const spans = blocks.some((b) => b.group && groupMembers(graph, b.group.id).some((m) => m.layer.id !== layer.id));
 
   // dragging a row: a plot or a whole group among the blocks of the list, a curve of a group among its curves
+  // With several plots picked, dragging one of them (or its arrows, or its checkbox) takes the others along.
   const blockScope = `plots:${layer.id}`;
-  const dropBlock = (from: number, to: number) => upd((g) => placeBlock(g, g.layers.find((l) => l.id === layer.id)!, from, to));
-  const plotRow = (p: Plot, i: number, n: number, group: PlotGroup | null) => (
-    <div
-      key={p.id}
-      {...(group
-        ? reorderRow(`group:${group.id}:${layer.id}`, p.id, (_from, to) => upd((g) => placeInGroup(g, g.layers.find((l) => l.id === layer.id)!, p.id, to)))
-        : reorderRow(blockScope, p.id, dropBlock))}
-      className={"list-item" + (group ? " in-group" : "") + (marked.includes(p.id) ? " marked" : "")}
-      onClick={(e) => pick(p.id, e)}
-      onDoubleClick={() => openPlots([p.id])}
-    >
-      <span className="swatch" style={{ background: p.color, opacity: p.visible ? 1 : 0.35 }} />
-      <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", opacity: p.visible ? 1 : 0.55 }}>{p.name}</span>
-      <button
-        className="icon-btn tiny"
-        title={group ? "Draw later (on top), within the group" : "Draw later (on top)"}
-        disabled={i === n - 1}
-        onClick={(e) => {
-          e.stopPropagation();
-          st.getState().movePlot(graph.id, layer.id, p.id, 1);
-        }}
+  const picked = () => new Set(marked);
+  const dropBlock = (from: number, to: number) => upd((g) => placeBlock(g, g.layers.find((l) => l.id === layer.id)!, from, to, picked()));
+  /** The rows that travel with a dragged row: the other picked plots of the same list, and the groups picked as a whole. */
+  const companions = (id: string, group: PlotGroup | null) => () => {
+    if (group) return marked.includes(id) ? groupPlotIds(group.id).filter((x) => marked.includes(x)) : [];
+    const whole = (b: (typeof blocks)[number]) => b.plots.every((p) => marked.includes(p.id));
+    const own = blocks.find((b) => (b.group ? "group:" + b.group.id : b.plots[0].id) === id);
+    return own && whole(own) ? blocks.filter(whole).map((b) => (b.group ? "group:" + b.group.id : b.plots[0].id)) : [];
+  };
+  const groupPlotIds = (groupId: string) => layer.plots.filter((p) => p.groupId === groupId).map((p) => p.id);
+  const plotRow = (p: Plot, i: number, n: number, group: PlotGroup | null) => {
+    const many = marked.length > 1 && marked.includes(p.id);
+    const step = (delta: 1 | -1) => (many ? st.getState().movePlots(graph.id, marked, delta) : st.getState().movePlot(graph.id, layer.id, p.id, delta));
+    const what = many ? `the ${marked.length} selected plots` : "";
+    return (
+      <div
+        key={p.id}
+        {...(group
+          ? reorderRow(`group:${group.id}:${layer.id}`, p.id, (_from, to) => upd((g) => placeInGroup(g, g.layers.find((l) => l.id === layer.id)!, p.id, to, picked())), false, companions(p.id, group))
+          : reorderRow(blockScope, p.id, dropBlock, false, companions(p.id, null)))}
+        className={"list-item" + (group ? " in-group" : "") + (marked.includes(p.id) ? " marked" : "")}
+        onClick={(e) => pick(p.id, e)}
+        onDoubleClick={() => openPlots([p.id])}
       >
-        <Icon name="chevron" size={11} style={{ transform: "rotate(90deg)" }} />
-      </button>
-      <button
-        className="icon-btn tiny"
-        title={group ? "Draw earlier (behind), within the group" : "Draw earlier (behind)"}
-        disabled={i === 0}
-        onClick={(e) => {
-          e.stopPropagation();
-          st.getState().movePlot(graph.id, layer.id, p.id, -1);
-        }}
-      >
-        <Icon name="chevron" size={11} style={{ transform: "rotate(-90deg)" }} />
-      </button>
-      <input
-        type="checkbox"
-        checked={p.visible}
-        title={group && spans ? `Visible. With ${ALT_KEY}: the curve of this name in every panel of the group` : "Visible"}
-        onClick={(e) => {
-          e.stopPropagation();
-          alt.current = e.altKey;
-        }}
-        onChange={(e) => {
-          const v = e.target.checked;
-          // a plot's fit curves are hidden and shown with it (setPlotShown)
-          if (group && alt.current) upd((g) => groupMembers(g, group.id).forEach((m) => m.plot.name === p.name && setPlotShown(m.layer, m.plot, v)));
-          else
-            st.getState().updateLayer(graph.id, layer.id, (l) => {
-              const pl = l.plots.find((x) => x.id === p.id);
-              if (pl) setPlotShown(l, pl, v);
-            });
-        }}
-      />
-    </div>
-  );
+        <span className="swatch" style={{ background: p.color, opacity: p.visible ? 1 : 0.35 }} />
+        <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", opacity: p.visible ? 1 : 0.55 }}>{p.name}</span>
+        <button
+          className="icon-btn tiny"
+          title={many ? `Draw ${what} later (on top)` : group ? "Draw later (on top), within the group" : "Draw later (on top)"}
+          disabled={!many && i === n - 1}
+          onClick={(e) => {
+            e.stopPropagation();
+            step(1);
+          }}
+        >
+          <Icon name="chevron" size={11} style={{ transform: "rotate(90deg)" }} />
+        </button>
+        <button
+          className="icon-btn tiny"
+          title={many ? `Draw ${what} earlier (behind)` : group ? "Draw earlier (behind), within the group" : "Draw earlier (behind)"}
+          disabled={!many && i === 0}
+          onClick={(e) => {
+            e.stopPropagation();
+            step(-1);
+          }}
+        >
+          <Icon name="chevron" size={11} style={{ transform: "rotate(-90deg)" }} />
+        </button>
+        <input
+          type="checkbox"
+          checked={p.visible}
+          title={many ? `Show or hide ${what}` : group && spans ? `Visible. With ${ALT_KEY}: the curve of this name in every panel of the group` : "Visible"}
+          onClick={(e) => {
+            e.stopPropagation();
+            alt.current = e.altKey;
+          }}
+          onChange={(e) => {
+            const v = e.target.checked;
+            // a plot's fit curves are hidden and shown with it (setPlotShown)
+            if (group && alt.current) upd((g) => groupMembers(g, group.id).forEach((m) => m.plot.name === p.name && setPlotShown(m.layer, m.plot, v)));
+            else if (many) upd((g) => g.layers.forEach((l) => l.id === layer.id && l.plots.forEach((pl) => marked.includes(pl.id) && setPlotShown(l, pl, v))));
+            else
+              st.getState().updateLayer(graph.id, layer.id, (l) => {
+                const pl = l.plots.find((x) => x.id === p.id);
+                if (pl) setPlotShown(l, pl, v);
+              });
+          }}
+        />
+      </div>
+    );
+  };
 
   return (
     <>
@@ -163,7 +179,7 @@ export function PlotList({ graph, layer }: { graph: Graph; layer: Layer }) {
         const all = groupMembers(graph, g.id).map((m) => m.plot);
         const open = !folded[g.id];
         return (
-          <div key={g.id + ":" + bi} className="plot-group" {...reorderRow(blockScope, "group:" + g.id, dropBlock)}>
+          <div key={g.id + ":" + bi} className="plot-group" {...reorderRow(blockScope, "group:" + g.id, dropBlock, false, companions("group:" + g.id, null))}>
             <div
               className={"list-item group-head" + (b.plots.every((p) => marked.includes(p.id)) ? " marked" : "")}
               onClick={() => {

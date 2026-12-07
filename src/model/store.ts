@@ -20,7 +20,8 @@ import {
 import type { PlotSource, PlotType, Shape, ShapeKind } from "./types";
 import { defaultMatrixSource } from "../graph/matrix";
 import { recalculateSheet, sheetRowCount } from "../formula/engine";
-import { stepPlot, tidyGroups } from "./plotGroups";
+import { stepPlot, stepPlots, tidyGroups } from "./plotGroups";
+import { moveItems, stepItems } from "../ui/reorder";
 import { dropOrphanBrackets } from "./brackets";
 import { renewPlotIds } from "./figure";
 import { excludeRows, includeRows, type ExcludeResult } from "./exclude";
@@ -120,7 +121,11 @@ export interface AppState {
   appendColumns: (sheetId: string, columns: Column[]) => void;
   deleteColumns: (sheetId: string, indices: number[]) => void;
   duplicateColumn: (sheetId: string, index: number) => void;
+  /** Copies of these columns, each right after its original. One undo step. */
+  duplicateColumns: (sheetId: string, indices: number[]) => void;
   moveColumn: (sheetId: string, from: number, to: number) => void;
+  /** Move the column at `from` to index `to` and take the other columns of `indices` along, as one block in their order. */
+  moveColumns: (sheetId: string, from: number, to: number, indices: number[]) => void;
   setColumnWidth: (sheetId: string, index: number, widthPx: number) => void;
   updateColumn: (sheetId: string, colId: string, patch: Partial<Column>) => void;
   clearColumns: (sheetId: string, indices: number[]) => void;
@@ -164,6 +169,9 @@ export interface AppState {
   /** Change drawing order. delta: ±1 one step, "front" / "back" to the end. */
   movePlot: (graphId: string, layerId: string, plotId: string, delta: 1 | -1 | "front" | "back") => void;
   moveShape: (graphId: string, layerId: string, shapeId: string, delta: 1 | -1 | "front" | "back") => void;
+  /** The same for several selected plots or shapes (in any layers): they move together and keep their order. One undo step. */
+  movePlots: (graphId: string, plotIds: string[], delta: 1 | -1 | "front" | "back") => void;
+  moveShapes: (graphId: string, shapes: { layerId: string; shapeId: string }[], delta: 1 | -1 | "front" | "back") => void;
   /** Add any plot type to a layer; converts the layer to 3D for surface/scatter3d. Returns the plot id. */
   /** `apply` adjusts the new plot before it is added (e.g. a box plot drawn as a violin) */
   addPlot: (graphId: string, layerId: string | "new", type: PlotType, source: PlotSource, name?: string, apply?: (p: Plot) => void) => string;
@@ -544,10 +552,27 @@ export const useStore = create<AppState>()(
             if (copy.longName) copy.longName += " copy";
             sh.columns.splice(index + 1, 0, copy);
           }),
+        duplicateColumns: (sheetId, indices) =>
+          mutateSheet(sheetId, (sh) => {
+            // from the last one, so the places of the earlier ones stay valid
+            for (const index of [...new Set(indices)].sort((a, b) => b - a)) {
+              const src = sh.columns[index];
+              if (!src) continue;
+              const copy = clone(src);
+              copy.id = uid();
+              if (copy.longName) copy.longName += " copy";
+              sh.columns.splice(index + 1, 0, copy);
+            }
+          }),
         moveColumn: (sheetId, from, to) =>
           mutateSheet(sheetId, (sh) => {
             const [c] = sh.columns.splice(from, 1);
             sh.columns.splice(to, 0, c);
+          }),
+        moveColumns: (sheetId, from, to, indices) =>
+          mutateSheet(sheetId, (sh) => {
+            const picked = new Set(indices);
+            sh.columns = moveItems(sh.columns, from, to, (_c, i) => picked.has(i));
           }),
         setColumnWidth: (sheetId, index, widthPx) =>
           set((s) => {
@@ -870,6 +895,19 @@ export const useStore = create<AppState>()(
           mutate((p) => {
             const l = layerOf(graphOf(p, graphId), layerId);
             if (l.shapes) reorder(l.shapes, l.shapes.findIndex((x) => x.id === shapeId), delta);
+          }),
+        movePlots: (graphId, plotIds, delta) =>
+          mutate((p) => {
+            const g = graphOf(p, graphId);
+            const ids = new Set(plotIds);
+            for (const l of g.layers) stepPlots(g, l, ids, delta);
+            tidy(g);
+          }),
+        moveShapes: (graphId, shapes, delta) =>
+          mutate((p) => {
+            // a shape is known by its layer and its id (a duplicated layer keeps the ids of its shapes)
+            const keys = new Set(shapes.map((x) => x.layerId + ":" + x.shapeId));
+            for (const l of graphOf(p, graphId).layers) if (l.shapes?.some((x) => keys.has(l.id + ":" + x.id))) l.shapes = stepItems(l.shapes, (x) => keys.has(l.id + ":" + x.id), delta);
           }),
         deleteShape: (graphId, layerId, shapeId) =>
           mutate((p) => {

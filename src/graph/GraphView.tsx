@@ -1981,20 +1981,26 @@ export function GraphView({ graph }: { graph: Graph }) {
         return;
       }
       state.deletePlot(graph.id, sel.layerId, sel.plotId);
-    } else if (sel.kind === "text") state.updateLayer(graph.id, sel.layerId, (l) => void (l.texts = l.texts.filter((t) => t.id !== sel.textId)));
-    else if (sel.kind === "shape" || multi.length) {
+    } else if (multi.length) {
+      // several objects (lasso, Shift-click, a group): all of them go, in one undo step
       const all = [sel, ...multi];
       const layerIds = all.filter((x) => x.kind === "layer").map((x) => (x as { layerId: string }).layerId);
       const run = () => {
         const s2 = st.getState();
-        for (const it of all) {
-          if (it.kind === "shape") s2.deleteShape(graph.id, it.layerId, it.shapeId);
-          else if (it.kind === "text") s2.updateLayer(graph.id, it.layerId, (l) => void (l.texts = l.texts.filter((t) => t.id !== it.textId)));
-          else if (it.kind === "legend") s2.updateLayer(graph.id, it.layerId, (l) => void (l.legend.visible = false));
-        }
         // keep at least one layer in the graph
-        const keep = layerIds.length >= graph.layers.length ? layerIds.slice(1) : layerIds;
-        if (keep.length) s2.deleteLayers(graph.id, keep);
+        const gone = new Set(layerIds.length >= graph.layers.length ? layerIds.slice(1) : layerIds);
+        // a shape or text is known by its layer and its id (a duplicated layer keeps the ids of its objects)
+        const shapes = new Set(all.filter((x): x is Extract<Selection, { kind: "shape" }> => x.kind === "shape").map((x) => x.layerId + ":" + x.shapeId));
+        const texts = new Set(all.filter((x): x is Extract<Selection, { kind: "text" }> => x.kind === "text").map((x) => x.layerId + ":" + x.textId));
+        const legends = new Set(all.filter((x) => x.kind === "legend").map((x) => (x as { layerId: string }).layerId));
+        s2.updateGraph(graph.id, (g) => {
+          if (gone.size) g.layers = g.layers.filter((l) => !gone.has(l.id));
+          for (const l of g.layers) {
+            if (l.shapes?.some((x) => shapes.has(l.id + ":" + x.id))) l.shapes = l.shapes.filter((x) => !shapes.has(l.id + ":" + x.id));
+            if (l.texts.some((x) => texts.has(l.id + ":" + x.id))) l.texts = l.texts.filter((x) => !texts.has(l.id + ":" + x.id));
+            if (legends.has(l.id)) l.legend.visible = false;
+          }
+        });
         setMulti([]);
         s2.setSelection({ kind: "canvas", graphId: graph.id });
       };
@@ -2004,7 +2010,8 @@ export function GraphView({ graph }: { graph: Graph }) {
       }
       run();
       return;
-    }
+    } else if (sel.kind === "text") state.updateLayer(graph.id, sel.layerId, (l) => void (l.texts = l.texts.filter((t) => t.id !== sel.textId)));
+    else if (sel.kind === "shape") state.deleteShape(graph.id, sel.layerId, sel.shapeId);
     else if (sel.kind === "legend") state.updateLayer(graph.id, sel.layerId, (l) => void (l.legend.visible = false));
     else if (sel.kind === "layer") {
       if (graph.layers.length > 1) {
@@ -2108,7 +2115,7 @@ export function GraphView({ graph }: { graph: Graph }) {
         { label: "Add text", onSelect: addText },
         { type: "sep" },
         { label: multi.some((m) => m.kind === "layer") ? "Hide layers" : "Hide layer", onSelect: hideSelectedLayers },
-        { label: "Delete layer", disabled: graph.layers.length < 2, onSelect: deleteSelection },
+        { label: multi.length ? `Delete ${multi.length + 1} objects` : "Delete layer", disabled: !multi.length && graph.layers.length < 2, onSelect: deleteSelection },
       );
     } else if (sel.kind === "plot") {
       const plot = graph.layers.find((l) => l.id === sel.layerId)?.plots.find((p) => p.id === sel.plotId);
@@ -2170,7 +2177,10 @@ export function GraphView({ graph }: { graph: Graph }) {
         ...(pg
           ? ([
               { label: `Select group “${pg.name}”`, onSelect: () => selectPlotGroup(pg.id, sel) },
-              { label: "Remove from group", onSelect: () => state.updatePlot(graph.id, sel.layerId, sel.plotId, (p) => void delete p.groupId) },
+              {
+                label: many ? `Remove ${ids.length} curves from their groups` : "Remove from group",
+                onSelect: () => state.updateGraph(graph.id, (g) => g.layers.forEach((l) => l.plots.forEach((p) => ids.includes(p.id) && delete p.groupId))),
+              },
               { label: "Ungroup", shortcut: keyHint("ungroup"), onSelect: ungroupSelection },
             ] as MenuItem[])
           : []),
@@ -2190,10 +2200,10 @@ export function GraphView({ graph }: { graph: Graph }) {
             }),
         },
         { type: "sep" },
-        { label: "Bring forward", onSelect: () => state.movePlot(graph.id, sel.layerId, sel.plotId, 1) },
-        { label: "Send backward", onSelect: () => state.movePlot(graph.id, sel.layerId, sel.plotId, -1) },
-        { label: "Bring to front", onSelect: () => state.movePlot(graph.id, sel.layerId, sel.plotId, "front") },
-        { label: "Send to back", onSelect: () => state.movePlot(graph.id, sel.layerId, sel.plotId, "back") },
+        { label: "Bring forward", onSelect: () => (many ? state.movePlots(graph.id, ids, 1) : state.movePlot(graph.id, sel.layerId, sel.plotId, 1)) },
+        { label: "Send backward", onSelect: () => (many ? state.movePlots(graph.id, ids, -1) : state.movePlot(graph.id, sel.layerId, sel.plotId, -1)) },
+        { label: "Bring to front", onSelect: () => (many ? state.movePlots(graph.id, ids, "front") : state.movePlot(graph.id, sel.layerId, sel.plotId, "front")) },
+        { label: "Send to back", onSelect: () => (many ? state.movePlots(graph.id, ids, "back") : state.movePlot(graph.id, sel.layerId, sel.plotId, "back")) },
         { type: "sep" },
         { label: pasteTargets.length > 1 ? `Remove ${pasteTargets.length} plots` : "Remove plot", onSelect: deleteSelection },
       );
@@ -2204,26 +2214,30 @@ export function GraphView({ graph }: { graph: Graph }) {
         { label: "Group selection", shortcut: keyHint("group"), disabled: multi.length < 1, onSelect: groupSelection },
         { label: "Ungroup", shortcut: keyHint("ungroup"), disabled: !groupMembersOf(sel), onSelect: ungroupSelection },
         { type: "sep" },
-        { label: "Delete text", onSelect: deleteSelection },
+        { label: multi.length ? `Delete ${multi.length + 1} objects` : "Delete text", onSelect: deleteSelection },
       );
     } else if (sel.kind === "shape") {
       const shp = layerById(sel.layerId)?.shapes?.find((x) => x.id === sel.shapeId);
+      // the order commands and "Behind the data" apply to every selected shape
+      const shapeIds = [sel, ...multi].filter((x): x is Extract<Selection, { kind: "shape" }> => x.kind === "shape");
+      const shapeKeys = new Set(shapeIds.map((x) => x.layerId + ":" + x.shapeId));
+      const nObj = multi.length + 1;
       items.push(
         { label: "Copy", shortcut: formatKeys("Mod+C"), onSelect: copySelection },
         { label: "Duplicate", shortcut: keyHint("duplicate"), onSelect: () => { copySelection(); pasteAll(); } },
         { label: "Group selection", shortcut: keyHint("group"), disabled: multi.length < 1, onSelect: groupSelection },
         { label: "Ungroup", shortcut: keyHint("ungroup"), disabled: !groupMembersOf(sel), onSelect: ungroupSelection },
         { type: "sep" },
-        { label: "Bring forward", onSelect: () => state.moveShape(graph.id, sel.layerId, sel.shapeId, 1) },
-        { label: "Send backward", onSelect: () => state.moveShape(graph.id, sel.layerId, sel.shapeId, -1) },
-        { label: "Bring to front", onSelect: () => state.moveShape(graph.id, sel.layerId, sel.shapeId, "front") },
-        { label: "Send to back", onSelect: () => state.moveShape(graph.id, sel.layerId, sel.shapeId, "back") },
-        { label: "Behind the data", checked: !!shp?.behindData, onSelect: () => state.updateShape(graph.id, sel.layerId, sel.shapeId, (s) => void (s.behindData = !s.behindData)) },
+        { label: "Bring forward", onSelect: () => (shapeIds.length > 1 ? state.moveShapes(graph.id, shapeIds, 1) : state.moveShape(graph.id, sel.layerId, sel.shapeId, 1)) },
+        { label: "Send backward", onSelect: () => (shapeIds.length > 1 ? state.moveShapes(graph.id, shapeIds, -1) : state.moveShape(graph.id, sel.layerId, sel.shapeId, -1)) },
+        { label: "Bring to front", onSelect: () => (shapeIds.length > 1 ? state.moveShapes(graph.id, shapeIds, "front") : state.moveShape(graph.id, sel.layerId, sel.shapeId, "front")) },
+        { label: "Send to back", onSelect: () => (shapeIds.length > 1 ? state.moveShapes(graph.id, shapeIds, "back") : state.moveShape(graph.id, sel.layerId, sel.shapeId, "back")) },
+        { label: "Behind the data", checked: !!shp?.behindData, onSelect: () => state.updateGraph(graph.id, (g) => g.layers.forEach((l) => l.shapes?.forEach((s) => shapeKeys.has(l.id + ":" + s.id) && (s.behindData = !shp?.behindData)))) },
         { type: "sep" },
-        { label: shp?.kind === "image" ? "Delete image" : "Delete shape", onSelect: deleteSelection },
+        { label: nObj > 1 ? `Delete ${nObj} objects` : shp?.kind === "image" ? "Delete image" : "Delete shape", onSelect: deleteSelection },
       );
     } else if (sel.kind === "legend") {
-      items.push({ label: "Hide legend", onSelect: deleteSelection });
+      items.push({ label: multi.length ? `Delete ${multi.length + 1} objects` : "Hide legend", onSelect: deleteSelection });
     } else {
       const hiddenCount = graph.layers.length - shownLayers(graph).length;
       items.push(
