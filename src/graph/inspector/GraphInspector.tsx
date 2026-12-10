@@ -42,7 +42,7 @@ import { groupMembers, groupOf } from "../../model/plotGroups";
 import { PlotGroupSection, PlotList } from "./PlotGroups";
 import { keyHint } from "../../app/shortcuts";
 import { ALT_KEY, formatKeys, MOD_KEY } from "../../app/menuModel";
-import { setLayerShown, setPlotShown, soloLayer, applyPalette, applyPlotStyle, applyStyleToPlots, copyPlotStyle, forEachTextStyle, hasLegendOrder, legendOrder, moveLegendEntry, pastedPlotStyle, placeLegendEntry, plotStyleOf, resetLegendOrder, textStylesOf } from "../../model/figure";
+import { axisPartMoved, placeAxisPart, resetAxisPart, setLayerShown, setPlotShown, soloLayer, applyPalette, applyPlotStyle, applyStyleToPlots, copyPlotStyle, forEachTextStyle, hasLegendOrder, legendOrder, moveLegendEntry, pastedPlotStyle, placeLegendEntry, plotStyleOf, resetLegendOrder, textStylesOf } from "../../model/figure";
 import { FONT_FAMILIES } from "../../ui/Fields";
 import { loadImageSize, pickImageFile } from "../../io/images";
 import { AnimationGroup } from "./AnimationFields";
@@ -485,6 +485,8 @@ function AxisInspector({ graph, layer, which }: { graph: Graph; layer: Layer; wh
     });
   const styleSrc = linked ? layer.axes.x : axis;
   const name = which === "x" ? "X axis" : which === "y" ? "Y axis" : which === "z" ? "Z axis" : "Right Y axis";
+  // titles and tick labels can be moved by hand on flat axes only (a 3D box places them itself)
+  const flat = which !== "z" && !layer.view3d;
   return (
     <InspectorPanel kind="axis" defaultOpen="Scale" tabs={AXIS_TABS}>
       <Head icon="axis" title={name} />
@@ -497,6 +499,15 @@ function AxisInspector({ graph, layer, which }: { graph: Graph; layer: Layer; wh
           <CheckField label="Show" checked={axis.showTitle} onChange={(v) => upd((a) => void (a.showTitle = v))} />
           <SymbolPicker onPick={(s) => upd((a) => void (a.title = a.title + s))} />
         </div>
+        {flat && (
+          <Row label="Moved X · Y" title="How far the title stands from its usual place, in mm to the right and down. Drag the title on the figure to move it; Reset puts it back.">
+            <NumberField value={axis.titleOffsetMm?.x ?? 0} step={0.5} onCommit={(v) => upd((a) => placeAxisPart(a, "title", v, a.titleOffsetMm?.y ?? 0))} />
+            <NumberField value={axis.titleOffsetMm?.y ?? 0} step={0.5} onCommit={(v) => upd((a) => placeAxisPart(a, "title", a.titleOffsetMm?.x ?? 0, v))} />
+            <button className="btn small" disabled={!axisPartMoved(axis, "title")} onClick={() => upd((a) => resetAxisPart(a, "title"))}>
+              Reset
+            </button>
+          </Row>
+        )}
       </Group>
       <Group title="Scale">
         <Row label="Type">
@@ -607,6 +618,19 @@ function AxisInspector({ graph, layer, which }: { graph: Graph; layer: Layer; wh
           <NumberField value={axis.labelRotation ?? 0} step={15} min={-90} max={90} onCommit={(v) => upd((a) => void (a.labelRotation = v || undefined))} style={{ width: 60 }} />
           <span className="hint">degrees</span>
         </Row>
+        {flat && (
+          <Row
+            label="Moved X · Y"
+            title={`How far the tick labels stand from their usual place, in mm to the right and down. Drag the labels on the figure to move them together, or with ${ALT_KEY} held to move only the one under the pointer. Reset puts all of them back.`}
+          >
+            <NumberField value={axis.labelOffsetMm?.x ?? 0} step={0.5} onCommit={(v) => upd((a) => placeAxisPart(a, "labels", v, a.labelOffsetMm?.y ?? 0))} />
+            <NumberField value={axis.labelOffsetMm?.y ?? 0} step={0.5} onCommit={(v) => upd((a) => placeAxisPart(a, "labels", a.labelOffsetMm?.x ?? 0, v))} />
+            <button className="btn small" disabled={!axisPartMoved(axis, "labels")} onClick={() => upd((a) => resetAxisPart(a, "labels"))}>
+              Reset
+            </button>
+          </Row>
+        )}
+        {flat && !!axis.labelNudges?.length && <div className="note">{axis.labelNudges.length === 1 ? "1 tick label was moved on its own" : `${axis.labelNudges.length} tick labels were moved on their own`}</div>}
         <Row label="Custom ticks" title="Ticks at the values you list, separated by commas; add =label to give one its own text (markup such as \\pi works)">
           <TextField
             value={formatCustomTicks(axis.customTicks)}

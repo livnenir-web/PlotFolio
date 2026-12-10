@@ -243,6 +243,18 @@ in the fallback font there (Arial).
 - A new axis option: `Axis` in `types.ts` → `scales.ts`/`axisGeom` in `layout.ts` → `AxisG` → axis rows in
   `GraphInspector.tsx`. Custom ticks (`customTicks`, `customTicksMode`) are merged into `scale.major` in
   `buildScale`; their labels travel as `scale.customLabels`.
+- Tick labels and axis titles. Rule from Nir (2026-12-10): the layout never hides a tick label. Every major tick
+  has its label even where labels run into each other; what to do about that is the user's choice (fewer ticks,
+  `labelEvery`, an angle, a smaller font, moving a label). Do not bring back automatic thinning. On flat (2D) axes
+  the title, the tick labels together and single tick labels can be moved by dragging them: `axis.titleOffsetMm`,
+  `axis.labelOffsetMm` and `axis.labelNudges` (one entry per tick value, on top of the offset of all), each in canvas
+  mm from where the layout draws the thing, written only through `placeAxisPart` / `resetAxisPart`
+  (`model/figure.ts`). They are the axis's own, never shared by "Same style as X axis", and the layout positions
+  (`labelPos`, `titlePos`) do not depend on them: `axisGeom` only carries them along (`labelDx` … `titleDy`,
+  `TickLabel.dx/dy`) and lets the axis box follow. `AxisG` marks its hit areas with `data-axis-part` (`title`,
+  `labels`, and `label` for a label that was moved on its own); a press there starts the `axisPart` drag in
+  `GraphView` (⌥ / Alt on the labels: only the one under the pointer), previewed with a transform like every move.
+  Inspector: "Moved X · Y" rows with Reset under Labels; right-click an axis ▸ Put the title / tick labels back.
 - A whole-figure edit (every text style, every plot color): helpers in `src/model/figure.ts`, UI in the
   `FigureGroup` of the canvas inspector. Palettes are listed in `src/model/palettes.ts` (also used by Settings).
   Plot styles (`plotStyleOf` / `applyPlotStyle` / `applyStyleToPlots` and the style clipboard) live there too.

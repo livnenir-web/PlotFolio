@@ -27,7 +27,7 @@ import { applyMarkupShortcut } from "../ui/markupKeys";
 import { fileToDataUrl, insertImageIntoGraph, pickImageFile } from "../io/images";
 import { importViaDialog } from "../io/importFiles";
 import { goToDataSheet } from "../sheet/SheetView";
-import { applyPlotStyle, copyPlotStyle, defaultLayer, pastedPlotStyle, plotColumnIds, renewPlotIds, setLayerShown, shownLayers } from "../model/figure";
+import { applyPlotStyle, axisPartMoved, copyPlotStyle, defaultLayer, pastedPlotStyle, placeAxisPart, plotColumnIds, renewPlotIds, resetAxisPart, setLayerShown, shownLayers, type AxisPart } from "../model/figure";
 import { createGroup, groupMembers, groupOf, ungroup } from "../model/plotGroups";
 import { ANALYSIS_LABELS } from "../analysis/ops";
 import { GRAPH_OPS, opFits, startCompare, startCurveAnalysis, startStatistics } from "../analysis/start";
@@ -138,7 +138,7 @@ function memberToSelection(key: string, graph: Graph): Selection | null {
 /** Pointer travel (screen px) below which a press counts as a click. */
 const CLICK_PX = 3;
 /** Drag kinds that only move things: previewed with an SVG transform, committed in one store write at release. */
-const MOVE_KINDS = new Set(["layer", "legend", "colorScale", "text", "shape", "group"]);
+const MOVE_KINDS = new Set(["layer", "legend", "colorScale", "text", "shape", "group", "axisPart"]);
 /** setPointerCapture throws for synthetic events (benchmarks); capture is a nicety, not a requirement. */
 function capturePointer(el: Element, pointerId: number) {
   try {
@@ -164,6 +164,8 @@ type DragState =
   | { kind: "legend"; layerId: string; startX: number; startY: number; x: number; y: number }
   | { kind: "colorScale"; layerId: string; startX: number; startY: number; x: number; y: number }
   | { kind: "text"; layerId: string; textId: string; startX: number; startY: number; x: number; y: number }
+  /** an axis title, its tick labels together, or one tick label (`tick` = its value); x, y = how far it was moved before */
+  | { kind: "axisPart"; layerId: string; axis: "x" | "y" | "y2"; part: AxisPart; tick?: number; startX: number; startY: number; x: number; y: number }
   | { kind: "zoomRect"; layerId: string; startX: number; startY: number; x1: number; y1: number }
   | { kind: "rotate"; layerId: string; startX: number; startY: number; az: number; el: number }
   | { kind: "shape"; layerId: string; shapeId: string; startX: number; startY: number; s: ShapeMm; shapeKind: ShapeKind }
@@ -936,6 +938,40 @@ export function GraphView({ graph }: { graph: Graph }) {
           return;
         }
       }
+      const axisPart = sel.kind === "axis" && e.target instanceof Element ? e.target.getAttribute("data-axis-part") : null;
+      if (sel.kind === "axis" && sel.axis !== "z" && l && (axisPart === "title" || axisPart === "labels" || axisPart === "label")) {
+        // an axis title or its tick labels: a drag moves them (a press that does not move just selects the axis).
+        // With ⌥ / Alt on the tick labels, only the label under the pointer moves.
+        const which = sel.axis;
+        const ag = layout.layers.find((x) => x.layer.id === l.id)?.[which];
+        const a = l.axes[which];
+        if (ag && a) {
+          const horizontal = which === "x";
+          const along = (t: (typeof ag.labels)[number]) => t.r + (horizontal ? ag.labelDx + (t.dx ?? 0) : ag.labelDy + (t.dy ?? 0));
+          const at = horizontal ? mx : my;
+          const tick =
+            axisPart === "label"
+              ? ag.labels[Number((e.target as Element).getAttribute("data-tick"))]
+              : axisPart === "labels" && e.altKey
+                ? ag.labels.reduce<(typeof ag.labels)[number] | undefined>((best, t) => (!best || Math.abs(along(t) - at) < Math.abs(along(best) - at) ? t : best), undefined)
+                : undefined;
+          const part: AxisPart = axisPart === "title" ? "title" : tick ? "label" : "labels";
+          const from = part === "title" ? a.titleOffsetMm : part === "labels" ? a.labelOffsetMm : { x: tick!.dx ?? 0, y: tick!.dy ?? 0 };
+          select(sel);
+          const started: DragState = { kind: "axisPart", layerId: l.id, axis: which, part, tick: tick?.value, startX: mx, startY: my, x: from?.x ?? 0, y: from?.y ?? 0 };
+          drag.current = started;
+          frozenSize.current = { w: layout.widthMm, h: layout.heightMm };
+          capturePointer(e.currentTarget, e.pointerId);
+          const tickIndex = tick ? ag.labels.indexOf(tick) : -1;
+          queueMicrotask(() => {
+            if (drag.current !== started) return;
+            const g = svgRef.current?.querySelector(`g.layer[data-layer-id="${l.id}"] g.axis-${which}`);
+            const el = part === "title" ? g?.querySelector("g.axis-title") : part === "labels" ? g?.querySelector("g.tick-labels") : g?.querySelector(`g.tick-labels > [data-tick="${tickIndex}"]`);
+            previewRef.current = el ? [el] : [];
+          });
+          return;
+        }
+      }
       if (e.altKey && l) {
         // ⌥-drag: rubber-band zoom on 2D layers, rotate on 3D layers
         if (l.view3d) drag.current = { kind: "rotate", layerId: l.id, startX: mx, startY: my, az: l.view3d.azimuth, el: l.view3d.elevation };
@@ -969,7 +1005,7 @@ export function GraphView({ graph }: { graph: Graph }) {
       const started = drag.current;
       queueMicrotask(() => void (drag.current === started && (previewRef.current = previewTargets([sel]))));
     },
-    [select, toMm, graph.layers, st, layout.widthMm, layout.heightMm, multi, snapshotObject, shapeMmOf, textMmOf, layerMode],
+    [select, toMm, graph.layers, st, layout.layers, layout.widthMm, layout.heightMm, multi, snapshotObject, shapeMmOf, textMmOf, layerMode],
   );
 
   const startShapeHandle = useCallback(
@@ -1572,6 +1608,8 @@ export function GraphView({ graph }: { graph: Graph }) {
           });
         } else if (d.kind === "text") {
           writeText(d.layerId, d.textId, d.x + mdx, d.y + mdy);
+        } else if (d.kind === "axisPart") {
+          state.updateAxis(graph.id, d.layerId, d.axis, (a) => placeAxisPart(a, d.part, r(d.x + mdx), r(d.y + mdy), d.tick));
         }
       });
     },
@@ -1648,9 +1686,10 @@ export function GraphView({ graph }: { graph: Graph }) {
         if (!ag) return;
         const axis = ag.axis;
         const w = Math.max(f.wMm, f.hMm);
-        if (sel.axis === "x") openEditor(axis.title, f.xMm + f.wMm / 2 - w / 2, ag.titlePos, w, axis.titleStyle.sizePt, (v) => state.updateAxis(graph.id, ll.layer.id, sel.axis, (a) => void (a.title = v)));
+        // the editor opens over the title, also where the title was moved to
+        if (sel.axis === "x") openEditor(axis.title, f.xMm + f.wMm / 2 - w / 2 + ag.titleDx, ag.titlePos + ag.titleDy, w, axis.titleStyle.sizePt, (v) => state.updateAxis(graph.id, ll.layer.id, sel.axis, (a) => void (a.title = v)));
         else
-          openEditor(axis.title, ag.side < 0 ? ag.titlePos - ag.titleExtent : ag.titlePos, f.yMm + f.hMm / 2 + w / 2, w, axis.titleStyle.sizePt, (v) => state.updateAxis(graph.id, ll.layer.id, sel.axis, (a) => void (a.title = v)), -90);
+          openEditor(axis.title, (ag.side < 0 ? ag.titlePos - ag.titleExtent : ag.titlePos) + ag.titleDx, f.yMm + f.hMm / 2 + w / 2 + ag.titleDy, w, axis.titleStyle.sizePt, (v) => state.updateAxis(graph.id, ll.layer.id, sel.axis, (a) => void (a.title = v)), -90);
       } else if (sel.kind === "legend") {
         // the entry under the pointer (the press captures the pointer on the whole legend, so the event names no entry)
         const lg = ll.legend;
@@ -2240,6 +2279,14 @@ export function GraphView({ graph }: { graph: Graph }) {
       items.push({ label: multi.length ? `Delete ${multi.length + 1} objects` : "Hide legend", onSelect: deleteSelection });
     } else {
       const hiddenCount = graph.layers.length - shownLayers(graph).length;
+      if (sel.kind === "axis") {
+        // a title or tick labels that were dragged away can be put back
+        const a = graph.layers.find((l) => l.id === sel.layerId)?.axes[sel.axis];
+        const back = (part: "title" | "labels") => () => state.updateAxis(graph.id, sel.layerId, sel.axis, (x) => resetAxisPart(x, part));
+        if (a && axisPartMoved(a, "title")) items.push({ label: "Put the title back", onSelect: back("title") });
+        if (a && axisPartMoved(a, "labels")) items.push({ label: "Put the tick labels back", onSelect: back("labels") });
+        if (a && (axisPartMoved(a, "title") || axisPartMoved(a, "labels"))) items.push({ type: "sep" });
+      }
       items.push(
         { label: "Add layer", onSelect: () => state.setSelection({ kind: "layer", graphId: graph.id, layerId: state.addLayer(graph.id) }) },
         ...(hiddenCount ? [{ label: hiddenCount > 1 ? `Show the ${hiddenCount} hidden layers` : "Show the hidden layer", onSelect: () => state.updateGraph(graph.id, (g) => g.layers.forEach((l) => setLayerShown(l, true))) }] : []),
@@ -2315,7 +2362,7 @@ export function GraphView({ graph }: { graph: Graph }) {
       case "plot":
         return `Double-click its legend entry to rename it${k("fit", "fits a curve")}`;
       case "axis":
-        return "Double-click the axis title on the figure to edit it";
+        return `Drag the title or the tick labels to move them · ${alt}-drag moves one label · double-click the title to edit it`;
       case "text":
         return "Double-click to edit · Shift-drag moves it level or upright · arrow keys nudge";
       case "shape":

@@ -28,6 +28,7 @@ const GESTURES: { title: string; rows: [string, string][] }[] = [
       ["Shift-click", "Add an object to the selection, or take it out"],
       ["Drag on empty canvas", "Select everything the rectangle touches"],
       ["Arrow keys", "Move the selection by 0.5 mm; with Shift by 2 mm"],
+      ["Drag an axis title or its tick labels", `Move them; with ${ALT} held, only the tick label under the pointer`],
       ["Shift while moving", "Move level or upright only, without snapping"],
       ["Shift while dragging a line end", "Turn it in 45° steps, or slide it along the line"],
       ["Drag a corner", "Resize a layer; Shift keeps it square, and a drawn shape in proportion"],

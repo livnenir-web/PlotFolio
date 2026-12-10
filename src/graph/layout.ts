@@ -25,6 +25,9 @@ export interface TickLabel {
   /** Labels next to an axis break are nudged away from the gap. */
   anchor?: "start" | "middle" | "end";
   shift?: number;
+  /** How far this one label was moved by hand (`axis.labelNudges`), canvas mm. */
+  dx?: number;
+  dy?: number;
 }
 
 export interface AxisGeom {
@@ -42,6 +45,13 @@ export interface AxisGeom {
   labelExtent: number; // size of label block (height for x, width for y)
   titlePos: number; // coordinate of title baseline/anchor
   titleExtent: number;
+  /** From where to where the label block reaches along the axis (the frame plus what the end labels stick out), mm. */
+  labelSpan: [number, number];
+  /** How far the tick labels and the title were moved by hand (`labelOffsetMm`, `titleOffsetMm`); 0 when not. */
+  labelDx: number;
+  labelDy: number;
+  titleDx: number;
+  titleDy: number;
   bbox: BBox;
   minorLen: number;
 }
@@ -348,31 +358,17 @@ export function axisGeom(which: "x" | "y" | "y2", layer: Layer, scale: AxisScale
   if (axis.labelEvery && axis.labelEvery > 1) labels = labels.filter((_, i) => i % axis.labelEvery! === 0);
   const labelGap = axis.labelGapMm ?? 0.8;
   const lh = lineHeightMm(axis.tickLabelStyle);
-  if (which === "x" && labels.length > 2) {
-    // thin out labels that would overlap along the axis (keep every n-th); ticks stay.
-    // Each segment between breaks is thinned on its own, so a crowded segment does not hide labels elsewhere.
-    const thin = (group: TickLabel[]) => {
-      if (group.length <= 2) return group;
-      const widths = group.map((t) => measureMarkupMm(t.text, axis.tickLabelStyle).width);
-      const fits = (n: number) => {
-        for (let i = n; i < group.length; i += n) if (Math.abs(group[i].r - group[i - n].r) < (widths[i] + widths[i - n]) / 2 + 0.6) return false;
-        return true;
-      };
-      let n = 1;
-      while (n < group.length && !fits(n)) n++;
-      return n > 1 ? group.filter((_, i) => i % n === 0) : group;
-    };
-    const segOf = (v: number) => {
-      const idx = scale.segments.findIndex((sg) => v >= Math.min(sg.from, sg.to) - 1e-9 && v <= Math.max(sg.from, sg.to) + 1e-9);
-      return idx < 0 ? 0 : idx;
-    };
-    const groups = new Map<number, TickLabel[]>();
-    for (const t of labels) {
-      const k = segOf(t.value);
-      groups.set(k, [...(groups.get(k) ?? []), t]);
+  // Every tick has its label, also where labels run into each other: what to do about that (fewer ticks, every
+  // n-th label, an angle, a smaller font, moving a label) is the user's choice, never the layout's.
+  for (const n of axis.labelNudges ?? []) {
+    const t = labels.find((x) => sameTick(x.value, n.value));
+    if (t) {
+      t.dx = n.x;
+      t.dy = n.y;
     }
-    labels = [...groups.keys()].sort((a, b) => a - b).flatMap((k) => thin(groups.get(k)!));
   }
+  const off = { labelDx: axis.labelOffsetMm?.x ?? 0, labelDy: axis.labelOffsetMm?.y ?? 0, titleDx: axis.titleOffsetMm?.x ?? 0, titleDy: axis.titleOffsetMm?.y ?? 0 };
+  const movedByHand = axis.visible && (!!off.labelDx || !!off.labelDy || !!off.titleDx || !!off.titleDy || labels.some((t) => t.dx || t.dy));
   const rot = axis.labelRotation ?? 0;
   if (which === "x") {
     const line = cross ?? f.yMm + f.hMm;
@@ -404,8 +400,18 @@ export function axisGeom(which: "x" | "y" | "y2", layer: Layer, scale: AxisScale
       labelExtent,
       titlePos,
       titleExtent: titleH,
+      labelSpan: [f.xMm - overL, f.xMm + f.wMm + overR],
+      ...off,
       minorLen,
-      bbox: { x0: f.xMm - overL, y0: f.yMm, x1: f.xMm + f.wMm + overR, y1: axis.visible ? Math.max(bottom, f.yMm + f.hMm) : f.yMm + f.hMm },
+      bbox: movedByHand
+        ? movedAxisBBox(
+            { x0: f.xMm, y0: f.yMm, x1: f.xMm + f.wMm, y1: f.yMm + f.hMm },
+            labels.length ? { x0: f.xMm - overL, y0: labelPos, x1: f.xMm + f.wMm + overR, y1: labelPos + labelExtent } : null,
+            titleH ? alongBox(f.xMm + f.wMm / 2, measureMarkupMm(axis.title, axis.titleStyle).width, titlePos, titlePos + titleH, true) : null,
+            off,
+            labels,
+          )
+        : { x0: f.xMm - overL, y0: f.yMm, x1: f.xMm + f.wMm + overR, y1: axis.visible ? Math.max(bottom, f.yMm + f.hMm) : f.yMm + f.hMm },
     };
   }
   const isLeft = which === "y";
@@ -436,11 +442,86 @@ export function axisGeom(which: "x" | "y" | "y2", layer: Layer, scale: AxisScale
     labelExtent: labelW,
     titlePos,
     titleExtent: titleH,
+    labelSpan: [f.yMm - overT, f.yMm + f.hMm + overB],
+    ...off,
     minorLen,
-    bbox: isLeft
-      ? { x0: axis.visible ? Math.min(outer, f.xMm) : f.xMm, y0: f.yMm - overT, x1: f.xMm, y1: f.yMm + f.hMm + overB }
-      : { x0: f.xMm + f.wMm, y0: f.yMm - overT, x1: axis.visible ? Math.max(outer, f.xMm + f.wMm) : f.xMm + f.wMm, y1: f.yMm + f.hMm + overB },
+    bbox: movedByHand
+      ? movedAxisBBox(
+          { x0: isLeft ? f.xMm : f.xMm + f.wMm, y0: f.yMm, x1: isLeft ? f.xMm : f.xMm + f.wMm, y1: f.yMm + f.hMm },
+          labels.length ? { x0: Math.min(labelPos, labelPos + side * labelW), y0: f.yMm - overT, x1: Math.max(labelPos, labelPos + side * labelW), y1: f.yMm + f.hMm + overB } : null,
+          titleH ? alongBox(f.yMm + f.hMm / 2, measureMarkupMm(axis.title, axis.titleStyle).width, titlePos, titlePos + side * titleH, false) : null,
+          off,
+          labels,
+        )
+      : isLeft
+        ? { x0: axis.visible ? Math.min(outer, f.xMm) : f.xMm, y0: f.yMm - overT, x1: f.xMm, y1: f.yMm + f.hMm + overB }
+        : { x0: f.xMm + f.wMm, y0: f.yMm - overT, x1: axis.visible ? Math.max(outer, f.xMm + f.wMm) : f.xMm + f.wMm, y1: f.yMm + f.hMm + overB },
   };
+}
+
+/**
+ * Roughly the box a tick label covers where it is drawn (canvas mm), for pressing on a label that was moved away
+ * from the others. Follows how `AxisG` places labels: centered under an x tick, hanging from it when turned,
+ * beside a y tick.
+ */
+export function tickLabelBox(ag: AxisGeom, t: TickLabel): BBox {
+  const style = ag.axis.tickLabelStyle;
+  const w = measureMarkupMm(t.text, style).width;
+  const lh = lineHeightMm(style);
+  const rot = ag.axis.labelRotation ?? 0;
+  const a = (Math.abs(rot) * Math.PI) / 180;
+  const ox = ag.labelDx + (t.dx ?? 0);
+  const oy = ag.labelDy + (t.dy ?? 0);
+  if (ag.which === "x") {
+    const x = t.r + (t.shift ?? 0) + ox;
+    const y = ag.labelPos + oy;
+    if (rot) {
+      const { across, along } = rotatedExtent(w, lh, rot);
+      return rot > 0 ? { x0: x - along, y0: y, x1: x + lh / 2, y1: y + across } : { x0: x - lh / 2, y0: y, x1: x + along, y1: y + across };
+    }
+    const x0 = t.anchor === "start" ? x : t.anchor === "end" ? x - w : x - w / 2;
+    return { x0, y0: y, x1: x0 + w, y1: y + lh };
+  }
+  const x = ag.labelPos + ox;
+  const y = t.r + (t.shift ?? 0) * 2 + oy;
+  const along = w * Math.cos(a) + (rot ? lh * Math.sin(a) : 0);
+  const swing = w * Math.sin(a);
+  // turned about its end at the tick: the far end swings up or down
+  const up = rot && (ag.side < 0 ? rot > 0 : rot < 0) ? swing : 0;
+  const down = rot && !up ? swing : 0;
+  return { x0: ag.side < 0 ? x - along : x, y0: y - lh / 2 - up, x1: ag.side < 0 ? x : x + along, y1: y + lh / 2 + down };
+}
+
+/** Do two tick values name the same tick? (A label moved by hand is remembered by the value of its tick.) */
+export function sameTick(a: number, b: number): boolean {
+  return Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
+}
+
+/** A box `length` long centered at `center` along an axis, reaching from `a` to `b` across it. */
+function alongBox(center: number, length: number, a: number, b: number, horizontal: boolean): BBox {
+  const lo = center - length / 2;
+  const hi = center + length / 2;
+  return horizontal ? { x0: lo, y0: Math.min(a, b), x1: hi, y1: Math.max(a, b) } : { x0: Math.min(a, b), y0: lo, x1: Math.max(a, b), y1: hi };
+}
+
+/**
+ * The box of an axis whose tick labels or title were moved by hand: its edge of the frame, the label block and
+ * the title, each where it stands now. (An axis left alone keeps the box it always had.)
+ */
+function movedAxisBBox(edge: BBox, labelBox: BBox | null, titleBox: BBox | null, off: { labelDx: number; labelDy: number; titleDx: number; titleDy: number }, labels: TickLabel[]): BBox {
+  const boxes = [edge];
+  if (labelBox) {
+    const dxs = labels.map((t) => t.dx ?? 0);
+    const dys = labels.map((t) => t.dy ?? 0);
+    boxes.push({
+      x0: labelBox.x0 + off.labelDx + Math.min(0, ...dxs),
+      y0: labelBox.y0 + off.labelDy + Math.min(0, ...dys),
+      x1: labelBox.x1 + off.labelDx + Math.max(0, ...dxs),
+      y1: labelBox.y1 + off.labelDy + Math.max(0, ...dys),
+    });
+  }
+  if (titleBox) boxes.push({ x0: titleBox.x0 + off.titleDx, y0: titleBox.y0 + off.titleDy, x1: titleBox.x1 + off.titleDx, y1: titleBox.y1 + off.titleDy });
+  return unionBBox(boxes);
 }
 
 /**

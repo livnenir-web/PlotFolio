@@ -1,5 +1,5 @@
 // Edits that apply to a whole graph at once: every text style, every plot color.
-import type { Graph, Layer, Plot, Project, TextStyle } from "./types";
+import type { Axis, Graph, Layer, Plot, Project, TextStyle } from "./types";
 
 /** The layers that are drawn: all but the hidden ones (Layer.hidden). */
 export function shownLayers(graph: Graph): Layer[] {
@@ -234,3 +234,36 @@ export function applyStyleToPlots(target: Layer | Graph, s: PlotStyle, exceptId?
 let styleClipboard: PlotStyle | null = null;
 export const copyPlotStyle = (p: Plot, withColor = true): void => void (styleClipboard = plotStyleOf(p, withColor));
 export const pastedPlotStyle = (): PlotStyle | null => styleClipboard;
+
+/** What of an axis can be moved by hand: its title, its tick labels together, or one tick label. */
+export type AxisPart = "title" | "labels" | "label";
+
+/**
+ * Put a part of an axis `x`, `y` mm away from where the layout draws it (0, 0 = back in place). One tick label is
+ * named by the value of its tick and moves on top of what the labels were moved together.
+ */
+export function placeAxisPart(axis: Axis, part: AxisPart, x: number, y: number, tick?: number): void {
+  const at = x || y ? { x, y } : undefined;
+  if (part === "title") axis.titleOffsetMm = at;
+  else if (part === "labels") axis.labelOffsetMm = at;
+  else if (tick !== undefined) {
+    const same = (v: number) => Math.abs(v - tick) <= 1e-9 * Math.max(1, Math.abs(v), Math.abs(tick));
+    const rest = (axis.labelNudges ?? []).filter((n) => !same(n.value));
+    if (at) rest.push({ value: tick, ...at });
+    axis.labelNudges = rest.length ? rest : undefined;
+  }
+}
+
+/** Has the title (`"title"`) or have the tick labels (`"labels"`: together or singly) been moved by hand? */
+export function axisPartMoved(axis: Axis, part: "title" | "labels"): boolean {
+  return part === "title" ? !!axis.titleOffsetMm : !!axis.labelOffsetMm || !!axis.labelNudges?.length;
+}
+
+/** Put the title, or all tick labels (also the ones moved singly), back where the layout draws them. */
+export function resetAxisPart(axis: Axis, part: "title" | "labels"): void {
+  if (part === "title") axis.titleOffsetMm = undefined;
+  else {
+    axis.labelOffsetMm = undefined;
+    axis.labelNudges = undefined;
+  }
+}

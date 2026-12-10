@@ -1,7 +1,7 @@
 import { memo, useMemo, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from "react";
 import type { Plot, Selection, TextItem, TextStyle } from "../../model/types";
 import type { AxisGeom, GraphLayout, LayerLayout, LegendGeom } from "../layout";
-import { markerRadiusMm, textItemBBox } from "../layout";
+import { markerRadiusMm, textItemBBox, tickLabelBox } from "../layout";
 import { MarkupText } from "../textMarkup";
 import { fmtMm, ptToMm } from "../units";
 import { bandPath as areaPath, cutPolylineEnd, dashArray, lineEndOf, linePath, type Pt, smoothPath, shapeSmoothing } from "../paths";
@@ -839,12 +839,15 @@ const AxisG = memo(function AxisG({ ll, ag, graphId, selected, interactive, pd, 
   const hitRect = isX
     ? { x: Math.min(a0, a1), y: ag.line - 1, width: Math.abs(a1 - a0), height: hitThickness + 1 }
     : { x: ag.side < 0 ? ag.line - hitThickness : ag.line - 1, y: Math.min(a0, a1), width: hitThickness + 1, height: Math.abs(a1 - a0) };
+  // tick labels and title stand where the layout puts them, plus what the user moved them by (0 unless dragged)
+  const { labelDx, labelDy, titleDx, titleDy } = ag;
+  const [span0, span1] = ag.labelSpan;
   const labelHit = isX
-    ? { x: ag.bbox.x0, y: ag.labelPos - 0.3, width: ag.bbox.x1 - ag.bbox.x0, height: ag.labelExtent + 0.6 }
-    : { x: ag.side < 0 ? ag.labelPos - ag.labelExtent - 0.3 : ag.labelPos - 0.3, y: ag.bbox.y0, width: ag.labelExtent + 0.6, height: ag.bbox.y1 - ag.bbox.y0 };
+    ? { x: span0 + labelDx, y: ag.labelPos - 0.3 + labelDy, width: span1 - span0, height: ag.labelExtent + 0.6 }
+    : { x: (ag.side < 0 ? ag.labelPos - ag.labelExtent - 0.3 : ag.labelPos - 0.3) + labelDx, y: span0 + labelDy, width: ag.labelExtent + 0.6, height: span1 - span0 };
   const titleHit = isX
-    ? { x: f.xMm, y: ag.titlePos - 0.3, width: f.wMm, height: ag.titleExtent + 0.6 }
-    : { x: ag.side < 0 ? ag.titlePos - ag.titleExtent - 0.3 : ag.titlePos - 0.3, y: f.yMm, width: ag.titleExtent + 0.6, height: f.hMm };
+    ? { x: f.xMm + titleDx, y: ag.titlePos - 0.3 + titleDy, width: f.wMm, height: ag.titleExtent + 0.6 }
+    : { x: (ag.side < 0 ? ag.titlePos - ag.titleExtent - 0.3 : ag.titlePos - 0.3) + titleDx, y: f.yMm + titleDy, width: ag.titleExtent + 0.6, height: f.hMm };
 
   const center = isX ? f.xMm + f.wMm / 2 : f.yMm + f.hMm / 2;
 
@@ -873,28 +876,40 @@ const AxisG = memo(function AxisG({ ll, ag, graphId, selected, interactive, pd, 
       )}
       {ag.labels.length > 0 && (
         <g className="tick-labels">
-          {ag.labels.map((t) => {
+          {ag.labels.map((t, i) => {
             const rot = axis.labelRotation ?? 0;
-            if (isX)
-              return rot ? (
+            const ox = labelDx + (t.dx ?? 0);
+            const oy = labelDy + (t.dy ?? 0);
+            const label = isX ? (
+              rot ? (
                 // rotated labels hang from their end (right side up) or start, like a tilted tag
-                <MarkupText key={t.value} text={t.text} x={t.r + (t.shift ?? 0)} y={ag.labelPos + ptToMm(axis.tickLabelStyle.sizePt) * 0.5} style={axis.tickLabelStyle} anchor={rot > 0 ? "end" : "start"} vAnchor="middle" rotate={-Math.abs(rot) * Math.sign(rot)} />
+                <MarkupText key={t.value} text={t.text} x={t.r + (t.shift ?? 0) + ox} y={ag.labelPos + ptToMm(axis.tickLabelStyle.sizePt) * 0.5 + oy} style={axis.tickLabelStyle} anchor={rot > 0 ? "end" : "start"} vAnchor="middle" rotate={-Math.abs(rot) * Math.sign(rot)} />
               ) : (
-                <MarkupText key={t.value} text={t.text} x={t.r + (t.shift ?? 0)} y={ag.labelPos} style={axis.tickLabelStyle} anchor={t.anchor ?? "middle"} vAnchor="hanging" />
-              );
-            return <MarkupText key={t.value} text={t.text} x={ag.labelPos} y={t.r + (t.shift ?? 0) * 2} style={axis.tickLabelStyle} anchor={ag.side < 0 ? "end" : "start"} vAnchor="middle" rotate={rot || undefined} />;
+                <MarkupText key={t.value} text={t.text} x={t.r + (t.shift ?? 0) + ox} y={ag.labelPos + oy} style={axis.tickLabelStyle} anchor={t.anchor ?? "middle"} vAnchor="hanging" />
+              )
+            ) : (
+              <MarkupText key={t.value} text={t.text} x={ag.labelPos + ox} y={t.r + (t.shift ?? 0) * 2 + oy} style={axis.tickLabelStyle} anchor={ag.side < 0 ? "end" : "start"} vAnchor="middle" rotate={rot || undefined} />
+            );
+            // on screen each label sits in a group of its own, which a drag of that one label translates
+            return interactive ? (
+              <g key={t.value} data-tick={i}>
+                {label}
+              </g>
+            ) : (
+              label
+            );
           })}
         </g>
       )}
       {axis.showTitle && axis.title && (
         <g className="axis-title">
           {isX ? (
-            <MarkupText text={axis.title} x={center} y={ag.titlePos} style={axis.titleStyle} anchor="middle" vAnchor="hanging" />
+            <MarkupText text={axis.title} x={center + titleDx} y={ag.titlePos + titleDy} style={axis.titleStyle} anchor="middle" vAnchor="hanging" />
           ) : (
             <MarkupText
               text={axis.title}
-              x={ag.side < 0 ? ag.titlePos - ag.titleExtent + ptToMm(axis.titleStyle.sizePt) * 0.85 : ag.titlePos + ptToMm(axis.titleStyle.sizePt) * 0.85}
-              y={center}
+              x={(ag.side < 0 ? ag.titlePos - ag.titleExtent + ptToMm(axis.titleStyle.sizePt) * 0.85 : ag.titlePos + ptToMm(axis.titleStyle.sizePt) * 0.85) + titleDx}
+              y={center + titleDy}
               style={axis.titleStyle}
               anchor="middle"
               rotate={ag.side < 0 ? -90 : 90}
@@ -905,8 +920,15 @@ const AxisG = memo(function AxisG({ ll, ag, graphId, selected, interactive, pd, 
       {interactive && (
         <g className="hit">
           <rect {...hitRect} fill={HIT} {...pd(s)} {...dbl(s)} />
-          {ag.labels.length > 0 && <rect {...labelHit} fill={HIT} {...pd(s)} {...dbl(s)} />}
-          {axis.showTitle && axis.title && <rect {...titleHit} fill={HIT} style={{ cursor: "text" }} {...pd(s)} {...dbl(s, "title")} />}
+          {/* `data-axis-part` tells GraphView what a press landed on: these two can be dragged */}
+          {ag.labels.length > 0 && <rect {...labelHit} data-axis-part="labels" fill={HIT} style={{ cursor: "move" }} {...pd(s)} {...dbl(s)} />}
+          {axis.showTitle && axis.title && <rect {...titleHit} data-axis-part="title" fill={HIT} style={{ cursor: "move" }} {...pd(s)} {...dbl(s, "title")} />}
+          {/* a label moved on its own may stand outside the block of the others: it is grabbed where it stands */}
+          {ag.labels.map((t, i) => {
+            if (!t.dx && !t.dy) return null;
+            const b = tickLabelBox(ag, t);
+            return <rect key={t.value} x={b.x0 - 0.3} y={b.y0 - 0.3} width={b.x1 - b.x0 + 0.6} height={b.y1 - b.y0 + 0.6} data-axis-part="label" data-tick={i} fill={HIT} style={{ cursor: "move" }} {...pd(s)} {...dbl(s)} />;
+          })}
           {selected && (
             <rect
               x={fmtMm(Math.min(hitRect.x, titleHit.x, labelHit.x))}

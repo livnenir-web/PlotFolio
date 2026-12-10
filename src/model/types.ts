@@ -125,6 +125,21 @@ export interface Axis {
   labelGapMm?: number;
   /** Show only every n-th tick label (1 = all). */
   labelEvery?: number;
+  /** The tick labels moved by hand from where the layout puts them, canvas mm (x to the right, y down). 2D axes only. */
+  labelOffsetMm?: { x: number; y: number };
+  /**
+   * Single tick labels moved by hand, on top of `labelOffsetMm`. `value` is the tick's value (the category
+   * index on a category axis); an entry whose tick is not drawn at the moment is kept and ignored.
+   */
+  labelNudges?: LabelNudge[];
+  /** The axis title moved by hand from where the layout puts it, canvas mm. 2D axes only. */
+  titleOffsetMm?: { x: number; y: number };
+}
+
+export interface LabelNudge {
+  value: number;
+  x: number;
+  y: number;
 }
 
 export interface CustomTick {
