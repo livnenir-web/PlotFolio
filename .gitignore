@@ -27,3 +27,8 @@ dist-ssr
 .claude/
 *.tsbuildinfo
 dev-out/
+
+# Morning tests (qa/PLAYBOOK.md): generated data, run output and the log stay on this computer
+qa/data/out/
+qa/runs/
+qa/log/

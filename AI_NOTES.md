@@ -222,6 +222,15 @@ if rendering changed, rebuild the app. The owner tests the Mac app by hand; say 
 `http://localhost:1420/?shell=windows` (dev server only) shows the Windows menus, key names and spacing in a
 browser on any computer; it cannot show the Windows title bar, file dialogs or windows.
 
+### Morning tests (`qa/`)
+
+A scheduled session tests the app every morning and proposes the three most useful changes; `qa/PLAYBOOK.md` is
+its procedure. The same tools serve any change: `qa/lib/app.mjs` drives the dev build in an invisible browser
+(Playwright, WebKit by default; real screenshots, the app's own export code, no window on screen) on a server
+of its own (`node qa/lib/server.mjs start`, port 1431), and `node qa/data/generate.mjs` writes experiment-like
+sample files with their known answers (`qa/data/out/truth.json`) to check fits and statistics against. Findings
+live in `qa/log/` (not in git); `node qa/lib/log.mjs list` shows them.
+
 ## Three builds: Mac, Windows, browser
 
 One code base. `shell()` in `src/io/platform.ts` says which build is running; `isTauri()` only says whether there
