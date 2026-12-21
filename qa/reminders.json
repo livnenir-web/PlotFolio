@@ -1,0 +1,15 @@
+{
+  "note": "Things Nir asked to be reminded of (2026-12-21). `node qa/lib/log.mjs reminders` lists the weekly ones that are due, `reminders --release` the ones to mention after a release. When one is settled: `reminders done <id>`.",
+  "reminders": [
+    {
+      "id": "mac-app-pass",
+      "when": "weekly",
+      "text": "The weekly pass through the real Mac app (menu bar, file dialogs, windows, Dock) is not built yet. It needs a test build of the app, and a PlotFolio window appears on screen while it runs. Say the word and it gets set up."
+    },
+    {
+      "id": "website-copy",
+      "when": "release",
+      "text": "The browser version on nirlivne.com is a hand-made copy and is now behind this release. Say the word and it gets refreshed."
+    }
+  ]
+}

@@ -17,6 +17,7 @@
 //   ],
 //   "bugs": [ { "id": "B-0007", "line": "One line: what is wrong and where." } ],   // every confirmed bug, worst first
 //   "notes": ["Anything Nir must know: a failed check, the usage alert."],
+//   "reminders": ["Texts from `node qa/lib/log.mjs reminders`: open matters Nir asked to be reminded of."],
 //   "usage": { "run": 1.4, "week": 6.2, "limit": 10 }                              // percent of the weekly allowance
 // }
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -82,6 +83,7 @@ const bugs = (r.bugs ?? []).length
   ? `<section class="bugs"><h2>Bugs found <span class="count">${r.bugs.length}</span></h2><p class="hint">These get fixed after the items you approve, unless you say to leave one.</p><ol>${r.bugs.map((b) => `<li><span class="id">${esc(b.id)}</span> ${inline(b.line)}</li>`).join("")}</ol></section>`
   : `<section class="bugs"><h2>Bugs found</h2><p class="hint">None confirmed this morning.</p></section>`;
 const notes = (r.notes ?? []).length ? `<section class="notes">${r.notes.map((n) => `<p>${inline(n)}</p>`).join("")}</section>` : "";
+const reminders = (r.reminders ?? []).length ? `<section class="notes"><h2>Still open</h2><ul>${r.reminders.map((n) => `<li>${inline(n)}</li>`).join("")}</ul></section>` : "";
 const u = r.usage;
 const usage = u && Number.isFinite(u.run) ? `<p class="usage${u.week > u.limit ? " over" : ""}">This run used about ${u.run}% of your weekly allowance; the morning runs of the last 7 days ${u.week}% (your limit for them: ${u.limit}%).</p>` : "";
 const longDate = new Date(`${r.date}T12:00:00`).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" });
@@ -108,13 +110,14 @@ details{margin-top:10px;border-top:1px solid var(--line);padding-top:8px}summary
 code{font:13px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--bg);padding:1px 4px;border-radius:4px}
 .bugs h2{margin:0 0 2px}.count{font-size:13px;font-weight:500;color:var(--bug);background:var(--bugbg);border-radius:99px;padding:1px 8px;vertical-align:2px}
 .bugs ol{margin:8px 0 0;padding-left:22px}.bugs li{margin:4px 0}.hint{margin:0;color:var(--soft);font-size:13px}
-.notes p{margin:4px 0}.usage{color:var(--soft);font-size:13px;margin:14px 2px 0}.usage.over{color:var(--bug);font-weight:600}
+.notes p{margin:4px 0}.notes h2{margin:0 0 4px}.notes ul{margin:4px 0 0;padding-left:20px}.notes li{margin:4px 0}.usage{color:var(--soft);font-size:13px;margin:14px 2px 0}.usage.over{color:var(--bug);font-weight:600}
 </style></head><body><main>
 <header><h1>PlotFolio, ${esc(longDate)}</h1><p>${inline(r.tested ?? "")}</p></header>
 <p class="reply">Reply in the chat with the numbers to build first, for example <strong>1 and 3</strong>. Add <strong>no 2</strong> to drop one for good, or <strong>later 2</strong> to see it again another time.</p>
 ${notes}
 ${cards}
 ${bugs}
+${reminders}
 ${usage}
 </main></body></html>
 `;

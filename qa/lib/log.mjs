@@ -9,6 +9,8 @@
 //   node qa/lib/log.mjs tested <area> "<feature>" ok|issue ["note"]     record that a feature was exercised today
 //   node qa/lib/log.mjs coverage [area]                                 features, least recently tested first
 //   node qa/lib/log.mjs usage [add <percent-of-week> ["note"]]          cost of the runs over the last 7 days
+//   node qa/lib/log.mjs reminders [--release]                           what Nir asked to be reminded of and is due (qa/reminders.json)
+//   node qa/lib/log.mjs reminders mentioned|done <id> …                 it was shown to him today / it is settled for good
 //   node qa/lib/log.mjs check                                           every file readable and complete?
 //
 // Statuses: new (never shown) → shown (was in a morning list, no answer) → approved → done;
@@ -22,13 +24,13 @@ const ITEMS = join(LOG, "items");
 const COVERAGE = join(LOG, "coverage.json");
 const USAGE = join(LOG, "usage.json");
 const FEATURES = join(dirname(fileURLToPath(import.meta.url)), "..", "areas.json");
+const REMINDERS = join(dirname(fileURLToPath(import.meta.url)), "..", "reminders.json");
+const REMINDER_STATE = join(LOG, "reminders.json");
 const STATUSES = ["new", "shown", "approved", "done", "declined", "later", "stale"];
 const FIELDS = ["id", "kind", "title", "area", "status", "impact", "effort", "confidence", "first_seen", "last_seen", "times_seen", "shown_on"];
 
-const today = () => {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-};
+const localDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const today = () => localDay(new Date());
 const readJson = (path, fallback) => (existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : fallback);
 const writeJson = (path, value) => {
   mkdirSync(dirname(path), { recursive: true });
@@ -143,6 +145,23 @@ try {
     const total = week.reduce((s, u) => s + u.percent, 0);
     const perRun = week.length ? total / week.length : 0;
     console.log(JSON.stringify({ runsInLast7Days: week.length, percentOfWeekUsed: Number(total.toFixed(2)), averagePerRun: Number(perRun.toFixed(2)), projectedForSevenRuns: Number((perRun * 7).toFixed(2)), limit: 10, overLimit: total > 10 || perRun * 7 > 10 }));
+  } else if (cmd === "reminders") {
+    const list = readJson(REMINDERS, { reminders: [] }).reminders;
+    const state = readJson(REMINDER_STATE, {});
+    if (args[0] === "mentioned" || args[0] === "done") {
+      for (const id of args.slice(1)) {
+        if (!list.some((r) => r.id === id)) throw new Error(`No reminder ${id}`);
+        state[id] = { ...state[id], last: today(), ...(args[0] === "done" ? { done: true } : {}) };
+      }
+      writeJson(REMINDER_STATE, state);
+      console.log(`${args[0]}: ${args.slice(1).join(", ")}`);
+    } else {
+      // weekly ones are due a week after they were last shown; release ones whenever a release was just made
+      const release = args.includes("--release");
+      const weekAgo = localDay(new Date(Date.now() - 7 * 864e5));
+      const due = list.filter((r) => !state[r.id]?.done && (r.when === "release" ? release : !release && (!state[r.id]?.last || state[r.id].last <= weekAgo)));
+      console.log(JSON.stringify(due.map((r) => ({ id: r.id, text: r.text })), null, 1));
+    }
   } else if (cmd === "check") {
     let bad = 0;
     for (const i of readItems()) {
@@ -157,7 +176,7 @@ try {
     console.log(bad ? `${bad} problem(s)` : `ok: ${readItems().length} item(s)`);
     process.exit(bad ? 1 : 0);
   } else {
-    console.error("commands: list, new, set, seen, tested, coverage, usage, check (see the top of qa/lib/log.mjs)");
+    console.error("commands: list, new, set, seen, tested, coverage, usage, reminders, check (see the top of qa/lib/log.mjs)");
     process.exit(2);
   }
 } catch (e) {

@@ -80,13 +80,15 @@ Everything a run produces goes under `qa/runs/<date>/` (date as `YYYY-MM-DD`, lo
 8. **Write the page**: `report.json` → `report.mjs`. Texts are for a reader in a hurry:
    - `summary`: one or two plain lines, no jargon, no file names;
    - `detail`: what was tried, what happened, the proposed change, what it touches, open choices;
-   - bug lines: one line each, worst first, at most ten (the rest stay in the log).
+   - bug lines: one line each, worst first, at most ten (the rest stay in the log);
+   - `reminders`: the texts that `node qa/lib/log.mjs reminders` prints (see "Reminders for Nir" below).
 9. **Usage.** Read the figures again. This run's cost is the larger of the two weekly differences (if a figure
    reset during the run, record nothing and say so). `node qa/lib/log.mjs usage add <percent>`. If the result
    says `overLimit: true`, put this first in `notes` and in the chat message: the morning runs are above 10% of
    the weekly allowance, with the numbers, and the offer to drop to three agents.
 10. **Show it.** Send `qa/runs/<date>/report.html` with `SendUserFile` (display `render`). Mark the three as
-    shown: `log.mjs set <id> status=shown`. Stop the server. Close with a short chat message: the three titles,
+    shown: `log.mjs set <id> status=shown`, and the reminders on the page: `log.mjs reminders mentioned <id> …`.
+    Stop the server. Close with a short chat message: the three titles,
     the number of bugs, and "Reply with the numbers to build first". Then wait.
 
 ### Brief for each testing agent
@@ -199,4 +201,20 @@ committing, pushing and releasing, as long as every check passes.
    Mac app, and that he should quit and reopen PlotFolio to see it (`pgrep -x plotfolio` tells whether it is
    running).
 
-Not part of this task: the copy of the browser version on nirlivne.com. Ask before touching it.
+8. **After a release, the release reminders.** `node qa/lib/log.mjs reminders --release` and say each one in the
+   closing message.
+
+## Reminders for Nir
+
+Nir asked (2026-12-21) that two open matters be remembered and mentioned to him. They live in
+`qa/reminders.json`; `log.mjs reminders` says which are due.
+
+- **The weekly pass through the real Mac app** is not built. It goes on the morning page under "Still open"
+  once a week until he decides. If he says yes: it needs a test build of the app with a WebDriver built in (see
+  Tauri's WebDriver documentation), a data folder of its own so his real projects and recent files are not
+  touched, and his agreement on the time, because a PlotFolio window appears on screen while it runs.
+- **The browser version on nirlivne.com** is a hand-made copy of `dist/` in the website's repository
+  (`plotfolio/app/`). Every release leaves it behind, so mention it after every release. Refresh it and publish
+  the website only when he says yes that day.
+
+When one is settled for good: `node qa/lib/log.mjs reminders done <id>`.
