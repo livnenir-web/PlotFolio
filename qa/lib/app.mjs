@@ -110,7 +110,7 @@ export async function importFile(page, file, { confirm = true, settle, via = "me
   const startButton = page.getByRole("button", { name: "Import a data file" });
   const open = async () => {
     if (via === "start" && (await startButton.isVisible())) return startButton.click();
-    await menu(page, "File", /^Import…/);
+    await menu(page, "File", /^Import/, /^Data \(CSV/); // File ▸ Import ▸ Data (CSV, TSV, Excel)…
   };
   const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 10000 }), open()]);
   await chooser.setFiles(resolve(ROOT, file));

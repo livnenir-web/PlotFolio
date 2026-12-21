@@ -1,11 +1,24 @@
 {
-  "note": "The six areas of the morning run, one agent each, and the features to keep exercised. `node qa/lib/log.mjs coverage <area>` lists them least recently tested first. Add a feature here when the app gains one.",
+  "note": "The six areas of the morning run (three per morning, in two alternating halves, one agent each), and the features to keep exercised. `node qa/lib/log.mjs coverage <area>` lists them least recently tested first. Add a feature here when the app gains one.",
   "areas": [
     {
       "id": "import",
       "name": "Getting data in, and the sheet",
       "brief": "Everything between a file on disk and clean columns: import, paste, editing, formulas, sorting. The first minute of every session with the app.",
-      "data": ["messy_instrument_export.csv", "symbols_and_names.tsv", "workbook_two_sheets.xlsx", "tidy_long_format.csv", "daily_temperature.csv", "edge_cases.csv", "no_header.csv", "header_only.csv", "single_row.csv", "single_column.csv", "large_recording.csv", "groups.csv"],
+      "data": [
+        "messy_instrument_export.csv",
+        "symbols_and_names.tsv",
+        "workbook_two_sheets.xlsx",
+        "tidy_long_format.csv",
+        "daily_temperature.csv",
+        "edge_cases.csv",
+        "no_header.csv",
+        "header_only.csv",
+        "single_row.csv",
+        "single_column.csv",
+        "large_recording.csv",
+        "groups.csv"
+      ],
       "features": [
         "import CSV with auto-detected settings",
         "import with notes above the header, units row, semicolons, decimal commas",
@@ -38,7 +51,19 @@
       "id": "plot",
       "name": "Making a plot",
       "brief": "From columns to a first figure: the Plot Columns gallery, every plot kind, sensible defaults, adding data to an existing figure.",
-      "data": ["linear_calibration.csv", "dose_response.csv", "growth_curves.csv", "groups.csv", "bimodal_distribution.csv", "matrix_map.csv", "xyz_long.csv", "xy_errors.csv", "power_law.csv", "paired.csv", "daily_temperature.csv"],
+      "data": [
+        "linear_calibration.csv",
+        "dose_response.csv",
+        "growth_curves.csv",
+        "groups.csv",
+        "bimodal_distribution.csv",
+        "matrix_map.csv",
+        "xyz_long.csv",
+        "xy_errors.csv",
+        "power_law.csv",
+        "paired.csv",
+        "daily_temperature.csv"
+      ],
       "features": [
         "Plot Columns gallery: preview, choosing X and Y",
         "symbol, line, line + symbol",
@@ -61,14 +86,23 @@
         "plot from a sheet with text or empty columns",
         "plot 200 000 points: time to draw, zoom, pan",
         "start screen and samples",
-        "change a plot's type or source columns afterwards"
+        "change a plot's type or source columns afterwards",
+        "error bars offered in Plot Columns from a column named SD / SEM; Error bars… in the plot's right-click menu",
+        "legend placed clear of the data at creation; cut-off note in the status bar",
+        "text or date column as X: points by row, text on the axis"
       ]
     },
     {
       "id": "figure",
       "name": "Shaping the figure",
       "brief": "Turning a first plot into the figure for the paper: inspector, axes, legend, text, layers and panels, drawing, selection, drag, undo, copy and paste.",
-      "data": ["growth_curves.csv", "dose_response.csv", "spectrum_two_peaks.csv", "power_law.csv", "groups.csv"],
+      "data": [
+        "growth_curves.csv",
+        "dose_response.csv",
+        "spectrum_two_peaks.csv",
+        "power_law.csv",
+        "groups.csv"
+      ],
       "features": [
         "inspector: canvas size, layer frame in mm",
         "axis range, scale (linear, log), reversed",
@@ -103,7 +137,20 @@
       "id": "analysis",
       "name": "Fitting and analysis",
       "brief": "Numbers the user will publish: fits, statistics, tests, curve operations. Check every result against qa/data/out/truth.json.",
-      "data": ["linear_calibration.csv", "exp_decay.csv", "spectrum_two_peaks.csv", "dose_response.csv", "michaelis_menten.csv", "power_law.csv", "damped_oscillation.csv", "groups.csv", "paired.csv", "bimodal_distribution.csv", "growth_curves.csv", "edge_cases.csv"],
+      "data": [
+        "linear_calibration.csv",
+        "exp_decay.csv",
+        "spectrum_two_peaks.csv",
+        "dose_response.csv",
+        "michaelis_menten.csv",
+        "power_law.csv",
+        "damped_oscillation.csv",
+        "groups.csv",
+        "paired.csv",
+        "bimodal_distribution.csv",
+        "growth_curves.csv",
+        "edge_cases.csv"
+      ],
       "features": [
         "linear fit: slope, intercept, errors, R² against the known answer",
         "weighted fit with an error column",
@@ -134,14 +181,23 @@
         "average curves (replicates)",
         "interpolate onto X",
         "analysis started from the figure: results as new columns in the same sheet",
-        "analysis on awkward data: constant, empty, one point, huge and tiny values"
+        "analysis on awkward data: constant, empty, one point, huge and tiny values",
+        "fit results shown beside the figure (linked label, not exported)",
+        "fit preview on the graph",
+        "fit on log scale for log axes"
       ]
     },
     {
       "id": "export",
       "name": "Export and saving",
       "brief": "What leaves the app: SVG, PNG, JPEG, clipboard, animation, the project file. The promise is publication quality at the physical size.",
-      "data": ["growth_curves.csv", "spectrum_two_peaks.csv", "matrix_map.csv", "groups.csv", "large_recording.csv"],
+      "data": [
+        "growth_curves.csv",
+        "spectrum_two_peaks.csv",
+        "matrix_map.csv",
+        "groups.csv",
+        "large_recording.csv"
+      ],
       "features": [
         "SVG: physical size in mm, valid XML, opens elsewhere",
         "SVG: text stays text, fonts named sensibly",
@@ -171,7 +227,9 @@
       "id": "journey",
       "name": "A whole job, as a newcomer",
       "brief": "One realistic job from a raw file to a finished figure, done as a researcher who has never seen PlotFolio and reads no manual. Judge every step: was the next move obvious? how many clicks? what was confusing, slow, ugly or missing? This agent is the main source of bold suggestions.",
-      "data": ["any — pick the scenario's file"],
+      "data": [
+        "any — pick the scenario's file"
+      ],
       "features": [
         "scenario: calibration line with error bars and a fit, exported for a paper (linear_calibration.csv)",
         "scenario: dose–response with replicates, mean ± SD, log axis, Hill fit, EC50 on the figure (dose_response.csv)",
