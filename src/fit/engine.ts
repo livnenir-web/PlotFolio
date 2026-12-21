@@ -29,12 +29,38 @@ export interface FitResult {
   iterations: number;
   converged: boolean;
   message?: string;
+  /** Points left out of a weighted fit because their error is blank or zero (0 when unweighted). */
+  leftOut: number;
+}
+
+const usableSigma = (s: number | undefined) => typeof s === "number" && s > 0 && Number.isFinite(s);
+
+/**
+ * The points a weighted fit can use: those with a positive, finite error. A point with a blank or zero error has
+ * no weight, so it is left out rather than counted with weight 1. Returns the data unchanged when nothing is left out.
+ */
+export function weightablePoints(data: FitData): { data: FitData; leftOut: number } {
+  const s = data.sigma;
+  if (!s) return { data, leftOut: 0 };
+  let leftOut = 0;
+  for (let i = 0; i < data.x.length; i++) if (!usableSigma(s[i])) leftOut++;
+  if (!leftOut) return { data, leftOut: 0 };
+  const x: number[] = [];
+  const y: number[] = [];
+  const sigma: number[] = [];
+  for (let i = 0; i < data.x.length; i++) {
+    if (!usableSigma(s[i])) continue;
+    x.push(data.x[i]);
+    y.push(data.y[i]);
+    sigma.push(s[i]);
+  }
+  return { data: { x, y, sigma }, leftOut };
 }
 
 function weightsOf(data: FitData, weighted: boolean | undefined): number[] {
   const n = data.x.length;
   if (!weighted || !data.sigma) return new Array(n).fill(1);
-  return data.sigma.map((s) => (s > 0 && Number.isFinite(s) ? 1 / (s * s) : 1));
+  return data.sigma.map((s) => (usableSigma(s) ? 1 / (s * s) : 0));
 }
 
 function evalModel(def: FitFunctionDef, p: number[], x: number[]): number[] {
@@ -90,24 +116,37 @@ function finish(def: FitFunctionDef, p: number[], data: FitData, w: number[], fr
   const reducedChi2 = chi2 / dof;
 
   // covariance = (JᵀWJ)⁻¹ · χ²_red (free parameters only)
-  const J = jacobian(def, p, data.x, free);
   const freeIdx = free.map((f, i) => (f ? i : -1)).filter((i) => i >= 0);
-  const Jf = new Matrix(n, freeIdx.length);
-  for (let i = 0; i < n; i++) freeIdx.forEach((k, c) => Jf.set(i, c, J.get(i, k) * Math.sqrt(w[i])));
-  const JtJ = Jf.transpose().mmul(Jf);
-  const covFree = safeInverse(JtJ).mul(reducedChi2);
   const m = p.length;
   const cov: number[][] = Array.from({ length: m }, () => new Array(m).fill(0));
-  freeIdx.forEach((k, a) => freeIdx.forEach((l, b) => (cov[k][l] = covFree.get(a, b))));
+  if (freeIdx.length) {
+    const J = jacobian(def, p, data.x, free);
+    const Jf = new Matrix(n, freeIdx.length);
+    for (let i = 0; i < n; i++) freeIdx.forEach((k, c) => Jf.set(i, c, J.get(i, k) * Math.sqrt(w[i])));
+    const JtJ = Jf.transpose().mmul(Jf);
+    const covFree = safeInverse(JtJ).mul(reducedChi2);
+    freeIdx.forEach((k, a) => freeIdx.forEach((l, b) => (cov[k][l] = covFree.get(a, b))));
+  }
   const errors = p.map((_, k) => (free[k] ? Math.sqrt(Math.max(0, cov[k][k])) : 0));
 
-  const ymean = data.y.reduce((a, b) => a + b, 0) / n;
-  const ssTot = data.y.reduce((a, b) => a + (b - ymean) ** 2, 0);
-  const ssRes = residuals.reduce((a, b) => a + b * b, 0);
+  // R² with the fit's own weights (all 1 when unweighted): 1 − Σw·r² / Σw·(y − ȳ_w)²
+  let sw = 0;
+  let swy = 0;
+  for (let i = 0; i < n; i++) {
+    sw += w[i];
+    swy += w[i] * data.y[i];
+  }
+  const ymean = sw > 0 ? swy / sw : 0;
+  let ssTot = 0;
+  let ssRes = 0;
+  for (let i = 0; i < n; i++) {
+    ssTot += w[i] * (data.y[i] - ymean) ** 2;
+    ssRes += w[i] * residuals[i] * residuals[i];
+  }
   const rSquared = ssTot > 0 ? 1 - ssRes / ssTot : 1;
   const adjRSquared = n - nFree - 1 > 0 ? 1 - ((1 - rSquared) * (n - 1)) / (n - nFree - 1) : rSquared;
 
-  return { params: p, errors, cov, chi2, reducedChi2, rSquared, adjRSquared, n, dof, residuals, fitted, iterations, converged, message };
+  return { params: p, errors, cov, chi2, reducedChi2, rSquared, adjRSquared, n, dof, residuals, fitted, iterations, converged, message, leftOut: 0 };
 }
 
 /** Exact weighted least squares for models linear in the parameters. */
@@ -115,6 +154,7 @@ function fitLinear(def: FitFunctionDef, data: FitData, w: number[], free: boolea
   const n = data.x.length;
   const m = def.params.length;
   const freeIdx = free.map((f, i) => (f ? i : -1)).filter((i) => i >= 0);
+  if (!freeIdx.length) return finish(def, [...guess], data, w, free, 0, true);
   const X = new Matrix(n, freeIdx.length);
   const Y = new Matrix(n, 1);
   for (let i = 0; i < n; i++) {
@@ -134,11 +174,21 @@ function fitLinear(def: FitFunctionDef, data: FitData, w: number[], free: boolea
 }
 
 /**
- * Levenberg–Marquardt non-linear least squares.
+ * Least squares fit: exact for models linear in the parameters, Levenberg–Marquardt otherwise. Fixed parameters
+ * stay at their value in `guess`. A weighted fit leaves out the points without a usable error (`leftOut`); its
+ * `residuals` and `fitted` then follow the points that were used (see `weightablePoints`).
  */
 export function fitCurve(def: FitFunctionDef, data: FitData, guess: number[], opts: FitOptions = {}): FitResult {
+  let leftOut = 0;
+  if (opts.weighted && data.sigma) ({ data, leftOut } = weightablePoints(data));
+  const r = fitCurveOn(def, data, guess, opts);
+  r.leftOut = leftOut;
+  return r;
+}
+
+function fitCurveOn(def: FitFunctionDef, data: FitData, guess: number[], opts: FitOptions): FitResult {
   const n = data.x.length;
-  if (n < 2) throw new Error("Need at least two data points");
+  if (n < 2) throw new Error(opts.weighted && data.sigma ? "Need at least two data points with a Y error" : "Need at least two data points");
   const free = def.params.map((_, i) => !(opts.fixed?.[i] ?? false));
   const w = weightsOf(data, opts.weighted);
   if (def.linear && def.basis) return fitLinear(def, data, w, free, guess);
@@ -147,8 +197,8 @@ export function fitCurve(def: FitFunctionDef, data: FitData, guess: number[], op
   let f = evalModel(def, p, data.x);
   let chi2 = chiSquared(data.y, f, w);
   if (!Number.isFinite(chi2)) {
-    // try to recover from a bad guess
-    p = p.map(() => 1);
+    // try to recover from a bad guess (fixed parameters keep their value)
+    p = p.map((g, i) => (free[i] ? 1 : g));
     f = evalModel(def, p, data.x);
     chi2 = chiSquared(data.y, f, w);
     if (!Number.isFinite(chi2)) throw new Error("The function is not finite at the initial parameters");
@@ -191,7 +241,8 @@ export function fitCurve(def: FitFunctionDef, data: FitData, guess: number[], op
       const chi2New = chiSquared(data.y, fNew, w);
       if (Number.isFinite(chi2New) && chi2New <= chi2) {
         const rel = (chi2 - chi2New) / Math.max(chi2, 1e-300);
-        const step = Math.max(...freeIdx.map((k, a) => Math.abs(delta.get(a, 0)) / Math.max(Math.abs(p[k]), 1e-12)));
+        let step = 0;
+        freeIdx.forEach((k, a) => (step = Math.max(step, Math.abs(delta.get(a, 0)) / Math.max(Math.abs(p[k]), 1e-12))));
         p = pNew;
         f = fNew;
         chi2 = chi2New;

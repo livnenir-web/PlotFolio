@@ -3,6 +3,7 @@
 // SVG is reused), and the document is never written. The same function feeds the on-screen preview and the
 // video export, so both show exactly the same frames.
 import type { Animation, BuildUpEffect, Easing, Graph, Layer, Plot, RevealEffect } from "../model/types";
+import { markupToPlain } from "./textMarkup";
 import { shownLayers } from "../model/figure";
 import type { XYData } from "./data";
 import { legendGeom, xAxisOver, type AnimMarker, type AxisGeom, type GraphLayout, type LayerAnim, type LayerLayout } from "./layout";
@@ -16,7 +17,8 @@ export function ease(kind: Easing, t: number): number {
   return kind === "inOut" ? (c < 0.5 ? 2 * c * c : 1 - Math.pow(-2 * c + 2, 2) / 2) : c;
 }
 
-const lerp = (a: number, b: number, f: number) => a + (b - a) * f;
+/** a … b; exact at both ends (a + (b − a)·1 can land one ulp below b, which would drop the last point). */
+export const lerp = (a: number, b: number, f: number) => (f <= 0 ? a : f >= 1 ? b : a + (b - a) * f);
 
 /** Frames of an animation: the moving part (t from 0 to 1) followed by the hold on the last frame. */
 export function frameSchedule(anim: Pick<Animation, "durationS" | "fps" | "holdEndS">): { count: number; moving: number; tAt: (i: number) => number } {
@@ -151,7 +153,8 @@ function revealData(d: XYZ, t: number, opts: { c: number | null; window: number 
   let at: Revealed["at"];
   if (opts.c !== null) {
     const c = opts.c;
-    k = countLE(d.x, c);
+    // a point at the cutoff counts as reached even when the cutoff is a rounding error short of it
+    k = countLE(d.x, c + Math.abs(c) * 1e-12);
     if (k === 0) return { data: sliceData(d, 0, 0), head: false, tail: false, at: null };
     at = pick(k - 1);
     if (opts.interp && k < n && c > d.x[k - 1] && d.x[k] > d.x[k - 1]) {
@@ -230,7 +233,7 @@ export function buildUpUnits(graph: Graph, buildUp: BuildUpEffect): BuildUnit[] 
       const key = unit === "layer" ? `l:${l.id}` : g ? `g:${g.id}` : p.id;
       const u = units.get(key);
       if (u) u.plotIds.push(p.id);
-      else units.set(key, { key, label: unit === "layer" ? l.name : g ? g.name : p.name, plotIds: [p.id] });
+      else units.set(key, { key, label: unit === "layer" ? l.name : g ? g.name : markupToPlain(p.name), plotIds: [p.id] });
     }
   }
   const listed = (buildUp.order ?? []).filter((k, i, a) => units.has(k) && a.indexOf(k) === i);
@@ -339,7 +342,7 @@ function frameLayer(ll: LayerLayout, anim: Animation, t: number, build: ReturnTy
     });
     if (changed) {
       layer = { ...layer, plots };
-      edit().legend = legendGeom(layer, layer.legend, layer.legend.style);
+      edit().legend = legendGeom(layer, layer.legend, layer.legend.style, ll.excluded);
     }
   }
 

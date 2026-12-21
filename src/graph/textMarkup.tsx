@@ -1,6 +1,8 @@
 // Lightweight LaTeX-like markup for axis titles, legends and text labels.
 // Supported: \alpha … \omega (Greek, capitalized for upper case), \times \pm \mp \degree \deg \cdot \infty \leq \geq \neq \approx \angstrom \micro \sum \Delta,
-// ^{…} and _{…} (or ^x / _x for a single character), \it{…}, \bf{…}, \rm{…}, \\ for a backslash, and \n for a line break.
+// ^{…} and _{…} (or ^x / _x for a single character, ^-2 / _10 for a signed number), \it{…}, \bf{…}, \rm{…}, \\ for a
+// backslash, and \n for a line break. A command runs into following letters by its longest known name: \mum is µm,
+// \nSecond a line break before "Second".
 
 import type { TextStyle } from "../model/types";
 import { measureTextMm, ptToMm, quoteFont } from "./units";
@@ -24,6 +26,22 @@ const SYMBOLS: Record<string, string> = {
 };
 
 export const SYMBOL_LIST = Object.entries(SYMBOLS).map(([k, v]) => ({ code: `\\${k}`, char: v }));
+
+const STYLES = new Set(["it", "bf", "rm", "ul"]);
+
+/**
+ * The command at the start of a run of letters after a backslash: the whole run when it is a known name, else the
+ * longest known symbol name (or `n`, the line break) it starts with, the rest staying text. Null: no known command.
+ */
+function commandIn(run: string): string | null {
+  const sym = (k: string) => Object.prototype.hasOwnProperty.call(SYMBOLS, k);
+  if (sym(run) || run === "n" || STYLES.has(run)) return run;
+  for (let k = run.length - 1; k >= 1; k--) {
+    const p = run.slice(0, k);
+    if (sym(p) || p === "n") return p;
+  }
+  return null;
+}
 
 interface State {
   s: string;
@@ -66,9 +84,16 @@ function parseInto(s: string, out: Segment[], level: number, italic: boolean, bo
     const ch = s[st.i];
     if (ch === "\\") {
       const m = /^\\([A-Za-z]+)/.exec(s.slice(st.i));
-      if (m) {
-        const name = m[1];
+      const cmd = m ? commandIn(m[1]) : null;
+      if (m && !cmd) {
+        // not a command: kept as typed
+        buf += m[0];
         st.i += m[0].length;
+        continue;
+      }
+      if (cmd) {
+        const name = cmd;
+        st.i += 1 + name.length;
         if (name === "it" || name === "bf" || name === "rm" || name === "ul") {
           if (s[st.i] === "{") {
             const g = readGroup(st);
@@ -82,12 +107,7 @@ function parseInto(s: string, out: Segment[], level: number, italic: boolean, bo
           out.push({ text: "\n", level, italic, bold, underline });
           continue;
         }
-        const sym = SYMBOLS[name];
-        if (sym !== undefined) {
-          buf += sym;
-          continue;
-        }
-        buf += "\\" + name;
+        buf += SYMBOLS[name];
         continue;
       }
       // escaped char
@@ -103,9 +123,15 @@ function parseInto(s: string, out: Segment[], level: number, italic: boolean, bo
       let g: string;
       if (s[st.i] === "{") g = readGroup(st);
       else if (st.i < s.length) {
+        const num = /^[+\-\u2212]?\d+(?:\.\d+)?/.exec(s.slice(st.i));
         if (s[st.i] === "\\") {
-          const m = /^\\[A-Za-z]+/.exec(s.slice(st.i));
-          g = m ? m[0] : s[st.i];
+          const m = /^\\([A-Za-z]+)/.exec(s.slice(st.i));
+          const cmd = m ? commandIn(m[1]) : null;
+          g = m ? "\\" + (cmd ?? m[1]) : s.slice(st.i, st.i + 2);
+          st.i += g.length;
+        } else if (num) {
+          // a signed number is raised (lowered) whole: cm^-2, 10^-3, a^10
+          g = num[0];
           st.i += g.length;
         } else {
           g = s[st.i];

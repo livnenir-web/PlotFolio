@@ -3,6 +3,53 @@ import { Matrix, pseudoInverse } from "ml-matrix";
 
 const finite = (v: number) => Number.isFinite(v);
 
+/** Smallest and largest finite value, by a loop (spreading a large array into Math.min throws). */
+export function finiteExtent(v: number[]): [number, number] {
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const a of v) {
+    if (!finite(a)) continue;
+    if (a < lo) lo = a;
+    if (a > hi) hi = a;
+  }
+  return [lo, hi];
+}
+
+/**
+ * Run a curve operation on the points only — the rows where x and y are both numbers, as the figure draws them —
+ * and put each result back on the row it came from. Empty cells (an excluded point, a column shorter than its
+ * sheet) are skipped, not treated as breaks; their rows stay empty (NaN). The result has one value per row of y.
+ */
+export function onValidPoints(x: number[], y: number[], fn: (x: number[], y: number[]) => number[]): number[] {
+  const rows: number[] = [];
+  const cx: number[] = [];
+  const cy: number[] = [];
+  for (let i = 0; i < y.length; i++) {
+    if (!finite(x[i]) || !finite(y[i])) continue;
+    rows.push(i);
+    cx.push(x[i]);
+    cy.push(y[i]);
+  }
+  const out: number[] = new Array(y.length).fill(NaN);
+  if (!rows.length) return out;
+  const r = fn(cx, cy);
+  rows.forEach((row, k) => (out[row] = r[k] ?? NaN));
+  return out;
+}
+
+/** The (x, y) pairs where both are numbers, in row order. */
+export function validPairs(x: number[], y: number[]): { x: number[]; y: number[] } {
+  const ox: number[] = [];
+  const oy: number[] = [];
+  const n = Math.min(x.length, y.length);
+  for (let i = 0; i < n; i++) {
+    if (!finite(x[i]) || !finite(y[i])) continue;
+    ox.push(x[i]);
+    oy.push(y[i]);
+  }
+  return { x: ox, y: oy };
+}
+
 /** Moving average with a centered window (odd size); edges use the available neighbors. */
 export function movingAverage(y: number[], window: number): number[] {
   const w = Math.max(1, Math.round(window));
@@ -85,8 +132,7 @@ export type NormalizeMode = "max" | "sum" | "range" | "zscore" | "first";
 export function normalize(y: number[], mode: NormalizeMode): number[] {
   const v = y.filter(finite);
   if (!v.length) return y.map(() => NaN);
-  const max = Math.max(...v);
-  const min = Math.min(...v);
+  const [min, max] = finiteExtent(v);
   const sum = v.reduce((a, b) => a + b, 0);
   const mean = sum / v.length;
   const sd = v.length > 1 ? Math.sqrt(v.reduce((a, b) => a + (b - mean) ** 2, 0) / (v.length - 1)) : 1;
@@ -144,10 +190,7 @@ export interface AveragedCurves {
 export function averageCurves(curves: { x: number[]; y: number[] }[], grid: "union" | "first" | "uniform" = "union", points = 200, overlapOnly = false): AveragedCurves {
   const valid = curves.filter((c) => c.x.length > 1);
   if (!valid.length) return { x: [], mean: [], sd: [], sem: [], n: [] };
-  const ranges = valid.map((c) => {
-    const xs = c.x.filter(finite);
-    return [Math.min(...xs), Math.max(...xs)];
-  });
+  const ranges = valid.map((c) => finiteExtent(c.x));
   let xs: number[];
   if (grid === "first") xs = [...valid[0].x].filter(finite).sort((a, b) => a - b);
   else if (grid === "uniform") {

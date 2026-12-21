@@ -1,11 +1,14 @@
-import { memo, useMemo } from "react";
+import { Children, memo, useMemo } from "react";
 import type { BarOptions, Plot, Selection, TextStyle } from "../../model/types";
 import type { LayerLayout } from "../layout";
 import type { MatrixData } from "../matrix";
 import type { AxisScale } from "../scales";
-import { markerRadiusMm } from "../layout";
+import { markerRadiusMm, valueAxisOf } from "../layout";
+import { pointOfRow } from "../data";
+import { errorArm } from "../paths";
+import { escapeMarkup } from "../../model/markupEscape";
 import { autoLevels, isolines } from "../contour";
-import { MarkupText } from "../textMarkup";
+import { MarkupText, measureMarkupMm } from "../textMarkup";
 import { fmtMm, ptToMm } from "../units";
 import { isLogScale } from "../ticks";
 import { markerPath } from "./GraphSvg";
@@ -24,37 +27,146 @@ function edges(vals: number[]): [number, number][] {
   });
 }
 
+/** Index of the cell (in the order of `vals`) whose edges hold a value, -1 outside; edges halfway between centers as in `edges`. */
+export function cellLocator(vals: number[]): (v: number) => number {
+  const order = vals.map((_, i) => i).sort((a, b) => vals[a] - vals[b]);
+  const sv = order.map((i) => vals[i]);
+  const n = sv.length;
+  const lo = n === 1 ? sv[0] - 0.5 : sv[0] - (sv[1] - sv[0]) / 2;
+  const hi = n === 1 ? sv[0] + 0.5 : sv[n - 1] + (sv[n - 1] - sv[n - 2]) / 2;
+  return (v) => {
+    if (!(v >= lo && v <= hi)) return -1;
+    let a = 0;
+    let b = n - 1;
+    while (a < b) {
+      const mid = (a + b + 1) >> 1;
+      if ((sv[mid - 1] + sv[mid]) / 2 <= v) a = mid;
+      else b = mid - 1;
+    }
+    return order[a];
+  };
+}
+
+/** Are the coordinates evenly spaced (ascending or descending)? */
+export function evenlySpaced(vals: number[]): boolean {
+  if (vals.length < 3) return true;
+  const d = vals[1] - vals[0];
+  if (!(Math.abs(d) > 0)) return false;
+  for (let i = 2; i < vals.length; i++) if (Math.abs(vals[i] - vals[i - 1] - d) > 1e-6 * Math.abs(d)) return false;
+  return true;
+}
+
+/**
+ * The pixels of a raster heatmap along one axis: where the picture starts and ends (mm, low to high) and the cell
+ * drawn in each pixel (-1: none). Evenly spaced coordinates on a plain linear axis get one pixel per cell, mirrored
+ * when the axis or the coordinates run the other way; otherwise (uneven spacing, log axis, breaks) every pixel is
+ * taken back to data through the scale and gets the cell that holds it.
+ */
+export function rasterAxis(vals: number[], s: AxisScale, pxPerMm = 8, maxPx = 4096): { r0: number; r1: number; cell: Int32Array } | null {
+  const n = vals.length;
+  if (!n) return null;
+  const e = edges(vals);
+  const plain = s.segments.length === 1 && s.gaps.length === 0 && !isLogScale(s.segments[0].scale);
+  if (plain && evenlySpaced(vals)) {
+    const first = s.map(e[0][0]);
+    const last = s.map(e[n - 1][1]);
+    if (first === null || last === null) return null;
+    const cell = new Int32Array(n);
+    for (let j = 0; j < n; j++) cell[j] = first <= last ? j : n - 1 - j;
+    return { r0: Math.min(first, last), r1: Math.max(first, last), cell };
+  }
+  const ends = e.flatMap(([a, b]) => [s.map(a), s.map(b)]).filter((r): r is number => r !== null);
+  if (!ends.length) return null;
+  const r0 = Math.min(...ends);
+  const r1 = Math.max(...ends);
+  if (!(r1 > r0)) return null;
+  const w = Math.max(1, Math.min(maxPx, Math.max(n, Math.round((r1 - r0) * pxPerMm))));
+  const at = cellLocator(vals);
+  const cell = new Int32Array(w);
+  for (let j = 0; j < w; j++) {
+    const r = r0 + ((j + 0.5) / w) * (r1 - r0);
+    let gap = false;
+    for (const [g0, g1] of s.gaps) if (r > Math.min(g0, g1) && r < Math.max(g0, g1)) gap = true;
+    cell[j] = gap ? -1 : at(s.invert(r));
+  }
+  return { r0, r1, cell };
+}
+
+/** RGBA of a CSS color: #rrggbb directly, anything else through a canvas. */
+function rgbaOf(c: string, probe: () => CanvasRenderingContext2D | null): [number, number, number, number] {
+  if (/^#[0-9a-fA-F]{6}$/.test(c)) return [parseInt(c.slice(1, 3), 16), parseInt(c.slice(3, 5), 16), parseInt(c.slice(5, 7), 16), 255];
+  const ctx = probe();
+  if (!ctx) return [0, 0, 0, 0];
+  ctx.clearRect(0, 0, 1, 1);
+  ctx.fillStyle = c;
+  ctx.fillRect(0, 0, 1, 1);
+  const d = ctx.getImageData(0, 0, 1, 1).data;
+  return [d[0], d[1], d[2], d[3]];
+}
+
 /** Cell rectangles for a matrix, colored by `color(z)`. Falls back to a raster image for large matrices. */
 function cells(m: MatrixData, xs: AxisScale, ys: AxisScale, color: (z: number) => string, quantize?: (z: number) => number) {
   const xe = edges(m.x);
   const ye = edges(m.y);
   const total = m.x.length * m.y.length;
   if (total > 40000 && typeof document !== "undefined") {
-    // raster fallback
+    // raster fallback: one picture, its pixels mapped to cells along each axis (mirrored, or resampled when needed)
+    const ax = rasterAxis(m.x, xs);
+    const ay = rasterAxis(m.y, ys);
+    if (!ax || !ay) return null;
+    const W = ax.cell.length;
+    const H = ay.cell.length;
     const canvas = document.createElement("canvas");
-    canvas.width = m.x.length;
-    canvas.height = m.y.length;
+    canvas.width = W;
+    canvas.height = H;
     const ctx = canvas.getContext("2d")!;
-    for (let r = 0; r < m.y.length; r++)
-      for (let c = 0; c < m.x.length; c++) {
+    let probeCtx: CanvasRenderingContext2D | null | undefined;
+    const probe = () => {
+      if (probeCtx === undefined) {
+        const pc = document.createElement("canvas");
+        pc.width = pc.height = 1;
+        probeCtx = pc.getContext("2d", { willReadFrequently: true });
+      }
+      return probeCtx;
+    };
+    const nx = m.x.length;
+    const ny = m.y.length;
+    // the color of every cell, once
+    const rgba = new Uint8ClampedArray(nx * ny * 4);
+    const known = new Map<string, [number, number, number, number]>();
+    for (let r = 0; r < ny; r++)
+      for (let c = 0; c < nx; c++) {
         const z = m.z[r][c];
         if (!Number.isFinite(z)) continue;
-        ctx.fillStyle = color(quantize ? quantize(z) : z);
-        // row 0 at the bottom of the image when y increases upwards
-        ctx.fillRect(c, m.y.length - 1 - r, 1, 1);
+        const col = color(quantize ? quantize(z) : z);
+        let v = known.get(col);
+        if (!v) known.set(col, (v = rgbaOf(col, probe)));
+        rgba.set(v, (r * nx + c) * 4);
       }
-    const x0 = xs.map(xe[0][0]);
-    const x1 = xs.map(xe[xe.length - 1][1]);
-    const y0 = ys.map(ye[0][0]);
-    const y1 = ys.map(ye[ye.length - 1][1]);
-    if ([x0, x1, y0, y1].some((v) => v === null)) return null;
+    const img = ctx.createImageData(W, H);
+    const out = img.data;
+    for (let i = 0; i < H; i++) {
+      const r = ay.cell[i];
+      if (r < 0) continue;
+      for (let j = 0; j < W; j++) {
+        const c = ax.cell[j];
+        if (c < 0) continue;
+        const k = (r * nx + c) * 4;
+        const o = (i * W + j) * 4;
+        out[o] = rgba[k];
+        out[o + 1] = rgba[k + 1];
+        out[o + 2] = rgba[k + 2];
+        out[o + 3] = rgba[k + 3];
+      }
+    }
+    ctx.putImageData(img, 0, 0);
     return (
       <image
         href={canvas.toDataURL("image/png")}
-        x={fmtMm(Math.min(x0!, x1!))}
-        y={fmtMm(Math.min(y0!, y1!))}
-        width={fmtMm(Math.abs(x1! - x0!))}
-        height={fmtMm(Math.abs(y1! - y0!))}
+        x={fmtMm(ax.r0)}
+        y={fmtMm(ay.r0)}
+        width={fmtMm(ax.r1 - ax.r0)}
+        height={fmtMm(ay.r1 - ay.r0)}
         preserveAspectRatio="none"
         style={{ imageRendering: "pixelated" }}
       />
@@ -167,15 +279,39 @@ export function ContourG({ ll, plot }: { ll: LayerLayout; plot: Plot }) {
           })
           .join("");
         const color = c.lineColor ?? (c.filled ? "#000000" : mapper(lv));
-        const label = c.showLabels && polys[0] && polys[0].length > 2 ? polys[0][Math.floor(polys[0].length / 2)] : null;
-        const lx = label ? xs.map(label[0]) : null;
-        const ly = label ? ys.map(label[1]) : null;
+        // every line of the level that is long enough to hold the label gets one, at its middle point
+        const text = String(Number(lv.toPrecision(4)));
+        const style = { ...ll.layer.axes.x.tickLabelStyle, sizePt: 6, color };
+        const labels: { x: number; y: number }[] = [];
+        if (c.showLabels) {
+          const need = measureMarkupMm(text, style).width * 1.5;
+          for (const poly of polys) {
+            if (poly.length <= 2) continue;
+            let len = 0;
+            let prev: [number, number] | null = null;
+            for (const [px, py] of poly) {
+              const sx = xs.map(px);
+              const sy = ys.map(py);
+              if (sx === null || sy === null) {
+                prev = null;
+                continue;
+              }
+              if (prev) len += Math.hypot(sx - prev[0], sy - prev[1]);
+              prev = [sx, sy];
+            }
+            if (len < need) continue;
+            const at = poly[Math.floor(poly.length / 2)];
+            const lx = xs.map(at[0]);
+            const ly = ys.map(at[1]);
+            if (lx !== null && ly !== null) labels.push({ x: lx, y: ly });
+          }
+        }
         return (
           <g key={lv} className="level" data-level={lv}>
             <path d={d} fill="none" stroke={color} strokeWidth={lw} strokeLinejoin="round" />
-            {lx !== null && ly !== null && lx !== undefined && ly !== undefined && (
-              <MarkupText text={String(Number(lv.toPrecision(4)))} x={lx} y={ly} style={{ ...ll.layer.axes.x.tickLabelStyle, sizePt: 6, color }} anchor="middle" vAnchor="middle" />
-            )}
+            {labels.map((q, i) => (
+              <MarkupText key={i} text={text} x={q.x} y={q.y} style={style} anchor="middle" vAnchor="middle" />
+            ))}
           </g>
         );
       })
@@ -216,7 +352,7 @@ function BarPattern({ id, kind, color }: { id: string; kind: NonNullable<BarOpti
   );
 }
 
-export function BarG({ ll, plot, interactive }: { ll: LayerLayout; plot: Plot; interactive: boolean }) {
+export function BarG({ ll, plot, interactive, clip }: { ll: LayerLayout; plot: Plot; interactive: boolean; clip?: string }) {
   const d = ll.data.get(plot.id);
   const bar = plot.bar;
   if (!d || !bar) return null;
@@ -230,15 +366,19 @@ export function BarG({ ll, plot, interactive }: { ll: LayerLayout; plot: Plot; i
   const group = shared.width;
   const stacked = shared.stacked;
   const bw = stacked ? group : group / k;
-  const base0 = val.map(isLogScale(val.scale) ? val.from : 0) ?? (horizontal ? ll.layer.frame.xMm : ll.layer.frame.yMm + ll.layer.frame.hMm);
+  const log = isLogScale(val.scale);
+  // on a log axis bars start at the frame edge of the small values
+  const base0 = val.map(log ? Math.min(val.from, val.to) : 0) ?? (horizontal ? ll.layer.frame.xMm : ll.layer.frame.yMm + ll.layer.frame.hMm);
+  // a stack sits on the series drawn before it on the same value axis, category by category (sheet row)
+  const below = stacked ? ll.barPlots.slice(0, idx).filter((p) => valueAxisOf(p, horizontal) === valueAxisOf(plot, horizontal)).map((p) => ll.data.get(p.id)).filter((x): x is NonNullable<typeof x> => !!x) : [];
   const rects: React.ReactNode[] = [];
   const errs: string[] = [];
   const labelNodes: React.ReactNode[] = [];
   const cap = plot.errorBars.capMm / 2;
   // color of bar i: the plot color, one palette color per category, or the color-by-column mapping
   const mapper = bar.colorMode === "column" && plot.colorBy?.colId ? ll.colors.get(plot.id) : undefined;
-  const colorOf = (i: number): string => {
-    if (bar.colorMode === "category") return ll.palette[i % ll.palette.length] ?? plot.color;
+  const colorOf = (row: number, i: number): string => {
+    if (bar.colorMode === "category") return ll.palette[row % ll.palette.length] ?? plot.color;
     if (mapper && d.colorVals) {
       const cv = d.colorVals[i];
       return Number.isFinite(cv) ? mapper(cv) : "#999999";
@@ -254,30 +394,39 @@ export function BarG({ ll, plot, interactive }: { ll: LayerLayout; plot: Plot; i
   const lbl = plot.labels?.show ? plot.labels : null;
   const lblStyle: TextStyle | null = lbl ? { ...ll.layer.axes.x.tickLabelStyle, sizePt: lbl.sizePt } : null;
   const fmtLabel = (vv: number) => (Number.isFinite(vv) ? Number(vv.toFixed(lbl?.decimals ?? 2)).toString() : "");
+  // value labels and error bars are drawn unclipped (see LayerG) for bars whose end lies inside the axis ranges
+  const f = ll.layer.frame;
+  const [vLo, vHi] = horizontal ? [f.xMm, f.xMm + f.wMm] : [f.yMm, f.yMm + f.hMm];
+  const [cLo, cHi] = horizontal ? [f.yMm, f.yMm + f.hMm] : [f.xMm, f.xMm + f.wMm];
+  const within = (r: number, lo: number, hi: number) => r >= lo - 1e-6 && r <= hi + 1e-6;
   for (let i = 0; i < d.y.length; i++) {
     const v = d.y[i];
     if (!Number.isFinite(v)) continue;
+    // the category is the bar's sheet row (x = row + 1), also when rows above it are empty
+    const c = Math.round(d.x[i]);
+    const row = c - 1;
     let base = 0;
-    if (stacked) {
-      for (let j = 0; j < idx; j++) {
-        const other = ll.data.get(ll.barPlots[j].id)?.y[i];
-        if (other !== undefined && Number.isFinite(other) && Math.sign(other) === Math.sign(v)) base += other;
-      }
+    for (const od of below) {
+      const j = pointOfRow(od)[row];
+      const other = j === undefined || j < 0 ? undefined : od.y[j];
+      if (other !== undefined && Number.isFinite(other) && Math.sign(other) === Math.sign(v)) base += other;
     }
-    const c0 = i + 1 - group / 2 + (stacked ? 0 : idx * bw);
+    const c0 = c - group / 2 + (stacked ? 0 : idx * bw);
     const a = cat.map(c0);
     const b = cat.map(c0 + bw);
-    const v0 = stacked ? val.map(base) : base0;
+    const v0 = stacked && !(log && base <= 0) ? val.map(base) : base0;
     const v1 = val.map(base + v);
     if (a === null || b === null || v0 === null || v1 === null) continue;
-    const fill = fillOf(colorOf(i));
+    const fill = fillOf(colorOf(row, i));
     if (horizontal) rects.push(<rect key={i} x={fmtMm(Math.min(v0, v1))} y={fmtMm(Math.min(a, b))} width={fmtMm(Math.abs(v1 - v0))} height={fmtMm(Math.abs(b - a))} fill={fill} />);
     else rects.push(<rect key={i} x={fmtMm(Math.min(a, b))} y={fmtMm(Math.min(v0, v1))} width={fmtMm(Math.abs(b - a))} height={fmtMm(Math.abs(v1 - v0))} fill={fill} />);
-    if (lbl && lblStyle) {
-      const text = lbl.source === "column" ? String(d.labels?.[i] ?? "") : lbl.source === "x" ? (ll.categories?.[i] ?? "") : fmtLabel(v);
+    const mid = (a + b) / 2;
+    const shown = !clip || (within(v1, vLo, vHi) && within(mid, cLo, cHi));
+    if (lbl && lblStyle && shown) {
+      // text from a label column is data: drawn as typed, never read as markup
+      const text = lbl.source === "column" ? escapeMarkup(String(d.labels?.[i] ?? "")) : lbl.source === "x" ? (ll.categories?.[row] ?? "") : fmtLabel(v);
       if (text) {
         // beyond the end of the bar (inside it for a "below"/"left" position), centered on the bar
-        const mid = (a + b) / 2;
         const inside = lbl.position === "below" || lbl.position === "left";
         const dir = (v >= 0 ? -1 : 1) * (horizontal ? -1 : 1) * (inside ? -1 : 1);
         const off = lbl.offsetMm;
@@ -286,13 +435,22 @@ export function BarG({ ll, plot, interactive }: { ll: LayerLayout; plot: Plot; i
       }
     }
     const e = plot.errorBars.show && d.yErr ? d.yErr[i] : 0;
-    if (e > 0) {
-      const mid = (a + b) / 2;
-      const lo = val.map(base + v - e);
+    if (e > 0 && shown) {
+      // a lower end ≤ 0 on a log axis runs to the frame edge; ends past the frame are cut there, without their cap
+      const lo = val.map(base + v - e) ?? (log && base + v - e <= 0 ? base0 : null);
       const hi = val.map(base + v + e);
       if (lo !== null && hi !== null) {
-        if (horizontal) errs.push(`M${fmtMm(lo)} ${fmtMm(mid)}H${fmtMm(hi)}M${fmtMm(lo)} ${fmtMm(mid - cap)}V${fmtMm(mid + cap)}M${fmtMm(hi)} ${fmtMm(mid - cap)}V${fmtMm(mid + cap)}`);
-        else errs.push(`M${fmtMm(mid)} ${fmtMm(lo)}V${fmtMm(hi)}M${fmtMm(mid - cap)} ${fmtMm(lo)}H${fmtMm(mid + cap)}M${fmtMm(mid - cap)} ${fmtMm(hi)}H${fmtMm(mid + cap)}`);
+        const loIn = !clip || (within(lo, vLo, vHi) && !(log && base + v - e <= 0));
+        const hiIn = !clip || within(hi, vLo, vHi);
+        if (loIn && hiIn) {
+          if (horizontal) errs.push(`M${fmtMm(lo)} ${fmtMm(mid)}H${fmtMm(hi)}M${fmtMm(lo)} ${fmtMm(mid - cap)}V${fmtMm(mid + cap)}M${fmtMm(hi)} ${fmtMm(mid - cap)}V${fmtMm(mid + cap)}`);
+          else errs.push(`M${fmtMm(mid)} ${fmtMm(lo)}V${fmtMm(hi)}M${fmtMm(mid - cap)} ${fmtMm(lo)}H${fmtMm(mid + cap)}M${fmtMm(mid - cap)} ${fmtMm(hi)}H${fmtMm(mid + cap)}`);
+        } else {
+          // from the end of the bar out to each end of the error bar
+          const below0 = log && base + v - e <= 0;
+          errs.push(errorArm(!horizontal, mid, v1, hi, cap, vLo, vHi, null));
+          errs.push(errorArm(!horizontal, mid, v1, below0 ? null : lo, cap, vLo, vHi, below0 ? base0 : null));
+        }
       }
     }
   }
@@ -301,16 +459,18 @@ export function BarG({ ll, plot, interactive }: { ll: LayerLayout; plot: Plot; i
   if (pattern) usedColors.add(plot.color);
   return (
     <>
-      {pattern && (
-        <defs>
-          {[...usedColors].map((c) => (
-            <BarPattern key={c} id={barPatternId(plot.id, c)} kind={pattern} color={c} />
-          ))}
-        </defs>
-      )}
-      <g className="bars" fill={plot.color} stroke={bar.outline ? (bar.outlineColor ?? "#000000") : "none"} strokeWidth={bar.outline ? ptToMm(bar.outlineWidthPt ?? 0.5) : 0}>
-        {rects}
-      </g>
+      <Clipped clip={clip}>
+        {pattern && (
+          <defs>
+            {[...usedColors].map((c) => (
+              <BarPattern key={c} id={barPatternId(plot.id, c)} kind={pattern} color={c} />
+            ))}
+          </defs>
+        )}
+        <g className="bars" fill={plot.color} stroke={bar.outline ? (bar.outlineColor ?? "#000000") : "none"} strokeWidth={bar.outline ? ptToMm(bar.outlineWidthPt ?? 0.5) : 0}>
+          {rects}
+        </g>
+      </Clipped>
       {errs.length > 0 && (
         <g className="error-bars" stroke="#000000" strokeWidth={ptToMm(plot.errorBars.widthPt)} fill="none">
           <path d={errs.join("")} />
@@ -319,6 +479,14 @@ export function BarG({ ll, plot, interactive }: { ll: LayerLayout; plot: Plot; i
       {labelNodes.length > 0 && <g className="data-labels">{labelNodes}</g>}
     </>
   );
+}
+
+/** Wrap what must stay inside the frame in the layer's clip, when the clip is not on the group of all plots. */
+function Clipped({ clip, children }: { clip?: string; children: React.ReactNode }) {
+  if (!clip) return <>{children}</>;
+  // no empty groups in the export
+  const kids = Children.toArray(children).filter((c) => c !== "");
+  return kids.length ? <g clipPath={`url(#${clip})`}>{kids}</g> : null;
 }
 
 export function BoxG({ ll, plot }: { ll: LayerLayout; plot: Plot }) {

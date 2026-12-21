@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { markupToPlain } from "./textMarkup";
 import { flushSync } from "react-dom";
 import type { Graph, Layer, Plot, Selection, Shape, ShapeKind, TextItem } from "../model/types";
 import type { InteractiveProps } from "./render/GraphSvg";
@@ -32,7 +33,9 @@ import { createGroup, groupMembers, groupOf, ungroup } from "../model/plotGroups
 import { ANALYSIS_LABELS } from "../analysis/ops";
 import { GRAPH_OPS, opFits, startCompare, startCurveAnalysis, startStatistics } from "../analysis/start";
 import { dataCurves } from "../analysis/graphCurves";
-import { axisLock, snapDirection } from "./constrain";
+import { axisLock, resizeFrame, snapDirection, wheelZoom, zoomedRange } from "./constrain";
+import { targetLayer } from "./addData";
+import { dialogOpen } from "../ui/Dialog";
 
 /** A data point of a symbol or line plot on the canvas: its panel and plot, its place among the plot's points, its values. */
 interface PointHit {
@@ -83,7 +86,9 @@ type ShapeMm = { x1: number; y1: number; x2: number; y2: number };
 type ObjectSnap = { shape?: ShapeMm; text?: { x: number; y: number }; xy?: { x: number; y: number } };
 
 type AxisRange = { auto: boolean; from: number; to: number };
-type ZoomStep = { before: { x: AxisRange; y: AxisRange }; after: { x: AxisRange; y: AxisRange } };
+/** the ranges of a layer's axes; y2 only when the layer has a right-hand Y axis */
+type ZoomRanges = { x: AxisRange; y: AxisRange; y2?: AxisRange };
+type ZoomStep = { before: ZoomRanges; after: ZoomRanges };
 /**
  * The ⌥-drag zooms of each layer (key: graph id / layer id), for the "Undo zoom" button on the plot. Kept for the
  * session only. A step is offered while the layer's axes still show the range that zoom produced, so editing the
@@ -96,9 +101,25 @@ const sameRange = (a: AxisRange, b: AxisRange) => a.auto === b.auto && (a.auto |
 function zoomStepIndex(graphId: string, layer: Layer): number {
   const steps = zoomSteps.get(`${graphId}/${layer.id}`);
   if (!steps) return -1;
-  for (let i = steps.length - 1; i >= 0; i--) if (sameRange(steps[i].after.x, layer.axes.x) && sameRange(steps[i].after.y, layer.axes.y)) return i;
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const a = steps[i].after;
+    if (sameRange(a.x, layer.axes.x) && sameRange(a.y, layer.axes.y) && (!a.y2 || (!!layer.axes.y2 && sameRange(a.y2, layer.axes.y2)))) return i;
+  }
   return -1;
 }
+
+/** An object on the clipboard; `layerId` (the layer it is on) only while duplicating. */
+type ClipItem = NonNullable<ReturnType<typeof useStore.getState>["ui"]["objectClipboard"]>[number] & { layerId?: string };
+const withoutLayer = (it: ClipItem): ClipItem => {
+  const c = { ...it };
+  delete c.layerId;
+  return c;
+};
+/**
+ * The last paste on each figure (key: graph id): which clipboard it was and how many times it has been pasted in a
+ * row, so that the next paste of the same clipboard lands one step further.
+ */
+const lastPaste = new Map<string, { layers: unknown; objects: unknown; step: number }>();
 
 const ZOOM_MIN = 0.3;
 const ZOOM_MAX = 10;
@@ -169,10 +190,12 @@ type DragState =
   | { kind: "zoomRect"; layerId: string; startX: number; startY: number; x1: number; y1: number }
   | { kind: "rotate"; layerId: string; startX: number; startY: number; az: number; el: number }
   | { kind: "shape"; layerId: string; shapeId: string; startX: number; startY: number; s: ShapeMm; shapeKind: ShapeKind }
-  | { kind: "shapeHandle"; layerId: string; shapeId: string; handle: number; startX: number; startY: number; s: ShapeMm; shapeKind: ShapeKind; lockAspect?: boolean; pts?: { x: number; y: number }[] }
-  | { kind: "cropHandle"; layerId: string; shapeId: string; side: "n" | "e" | "s" | "w"; startX: number; startY: number; s: ShapeMm; crop: { x: number; y: number; w: number; h: number } }
+  /** `orig`: the stored geometry at the press, put back exactly (history paused) before the one recorded write */
+  | { kind: "shapeHandle"; layerId: string; shapeId: string; handle: number; startX: number; startY: number; s: ShapeMm; shapeKind: ShapeKind; lockAspect?: boolean; pts?: { x: number; y: number }[]; orig: Pick<Shape, "x1" | "y1" | "x2" | "y2" | "points"> }
+  /** `orig`: the stored box and crop at the press (axis values for a picture attached to the axes), put back before the one recorded write */
+  | { kind: "cropHandle"; layerId: string; shapeId: string; side: "n" | "e" | "s" | "w"; startX: number; startY: number; s: ShapeMm; crop: { x: number; y: number; w: number; h: number }; orig: Pick<Shape, "x1" | "y1" | "x2" | "y2" | "crop"> }
   | { kind: "draw"; tool: ShapeKind; layerId: string; startX: number; startY: number; x: number; y: number; trail?: { x: number; y: number }[] }
-  | { kind: "group"; startX: number; startY: number; items: Selection[]; snaps: Map<string, ObjectSnap>; box: BBox | null }
+  | { kind: "group"; startX: number; startY: number; items: Selection[]; snaps: Map<string, ObjectSnap>; box: BBox | null; clickSelect?: Selection }
   | { kind: "marquee"; startX: number; startY: number; clickSel?: Selection };
 
 export function GraphView({ graph }: { graph: Graph }) {
@@ -244,12 +267,14 @@ export function GraphView({ graph }: { graph: Graph }) {
     [graph.id, st],
   );
   const [marquee, setMarquee] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
-  /** Import > Image…: pick a picture and place it on this graph (on the selected layer when there is one). */
+  /** This graph as the store holds it now (for handlers that run later than the render that made them). */
+  const currentGraph = () => st.getState().project.graphs.find((g) => g.id === graph.id) ?? graph;
+  /** Import > Image…: pick a picture and place it on this graph (on the selected layer when there is one and it is shown). */
   const importImageHere = useCallback(async () => {
     const img = await pickImageFile();
     if (!img) return;
-    const sel = st.getState().ui.selection;
-    await insertImageIntoGraph(graph.id, img.dataUrl, { layerId: "layerId" in sel ? sel.layerId : undefined, name: img.name });
+    const g = st.getState().project.graphs.find((x) => x.id === graph.id);
+    await insertImageIntoGraph(graph.id, img.dataUrl, { layerId: g ? targetLayer(g, st.getState().ui.selection)?.id : undefined, name: img.name });
   }, [graph.id, st]);
   /** L held: highlight layers and make clicks inside a frame pick the layer rather than objects on it */
   const [layerMode, setLayerMode] = useState(false);
@@ -259,13 +284,16 @@ export function GraphView({ graph }: { graph: Graph }) {
       return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
     };
     const down = (e: KeyboardEvent) => {
-      if (e.key.toLowerCase() === "l" && !e.metaKey && !e.ctrlKey && !e.altKey && !typing(e.target) && st.getState().ui.activeTab?.id === graph.id) {
+      if (e.key.toLowerCase() === "l" && !e.metaKey && !e.ctrlKey && !e.altKey && !typing(e.target) && !dialogOpen() && st.getState().ui.activeTab?.id === graph.id) {
         e.preventDefault();
         setLayerMode(true);
       }
     };
+    // macOS sends no key-up for a key released while ⌘ is held (L + ⌘-lasso, L let go first): layer mode also
+    // ends when ⌘ / Ctrl is released. If L is still held, its repeating key-down turns layer mode back on.
     const up = (e: KeyboardEvent) => {
-      if (e.key.toLowerCase() === "l") setLayerMode(false);
+      const k = e.key.toLowerCase();
+      if (k === "l" || k === "meta" || k === "control" || k === "os") setLayerMode(false);
     };
     const blur = () => setLayerMode(false);
     window.addEventListener("keydown", down);
@@ -348,6 +376,11 @@ export function GraphView({ graph }: { graph: Graph }) {
   useEffect(() => {
     ctmRef.current = null;
   }, [pxPerMm]);
+  // a new layout can change the canvas size (⌘Z, ⌘V, Delete on a figure with an automatic height) and with it where
+  // the paper sits on screen: measure again at the next pointer event, unless a gesture keeps its own measure
+  useLayoutEffect(() => {
+    if (!drag.current) ctmRef.current = null;
+  }, [layout]);
   useEffect(() => {
     const el = scrollRef.current;
     const clear = () => void (ctmRef.current = null);
@@ -650,7 +683,9 @@ export function GraphView({ graph }: { graph: Graph }) {
   };
 
   type AlignOp = "left" | "hcenter" | "right" | "top" | "vcenter" | "bottom" | "distributeH" | "distributeV" | "sameSize";
-  const alignSelected = (op: AlignOp) => {
+  /** Align, distribute or size the selection alike: every object is written on its own, recorded as one undo step. */
+  const alignSelected = (op: AlignOp) => oneUndoStep(() => alignEach(op));
+  const alignEach = (op: AlignOp) => {
     const picked = [st.getState().ui.selection, ...multi];
     const selLayers = new Set(picked.filter((x) => x.kind === "layer").map((x) => (x as { layerId: string }).layerId));
     const followsLayer = (it: Selection) => {
@@ -851,6 +886,7 @@ export function GraphView({ graph }: { graph: Graph }) {
     (sel: Selection, e: React.PointerEvent<SVGElement>) => {
       if (sel.kind === "layer" && onLayerBackground(e)) sel = objectUnder(e, sel.layerId) ?? sel;
       if (e.button !== 0) {
+        ctmRef.current = null; // the context menu measures the click against the paper where it is now
         // a right-click on one of several selected objects keeps them all selected: its menu acts on the selection
         const ui = st.getState().ui;
         const key = JSON.stringify(sel);
@@ -907,10 +943,15 @@ export function GraphView({ graph }: { graph: Graph }) {
         setMulti(others);
         curMulti = others;
       }
-      const groupKeys = new Set([grp ? sel : st.getState().ui.selection, ...curMulti].map((x) => JSON.stringify(x)));
-      if (curMulti.length > 0 && groupKeys.has(JSON.stringify(sel)) && movable(sel)) {
+      const picked = [grp ? sel : st.getState().ui.selection, ...curMulti];
+      const groupKeys = new Set(picked.map((x) => JSON.stringify(x)));
+      const isMember = groupKeys.has(JSON.stringify(sel)) && movable(sel);
+      // anything that belongs to a selected layer (a curve, bars, a heatmap, an axis, a label on it) also takes the
+      // whole selection along, unless a modifier asks for something else (⌥: zoom or turn; Shift: pick)
+      const onPickedLayer = !isMember && !e.altKey && !e.shiftKey && "layerId" in sel && picked.some((x) => x.kind === "layer" && x.layerId === sel.layerId);
+      if (curMulti.length > 0 && (isMember || onPickedLayer)) {
         // drag the whole multi-selection together
-        const items = [grp ? sel : st.getState().ui.selection, ...curMulti];
+        const items = picked;
         const snaps = new Map<string, ObjectSnap>();
         for (const it of items) {
           const sn = snapshotObject(it);
@@ -918,7 +959,8 @@ export function GraphView({ graph }: { graph: Graph }) {
         }
         const boxes = items.map((it) => bboxOf(it)).filter((b): b is BBox => !!b);
         const box = boxes.length ? { x0: Math.min(...boxes.map((b) => b.x0)), y0: Math.min(...boxes.map((b) => b.y0)), x1: Math.max(...boxes.map((b) => b.x1)), y1: Math.max(...boxes.map((b) => b.y1)) } : null;
-        drag.current = { kind: "group", startX: mx, startY: my, items, snaps, box };
+        // a press on a part of a selected layer that does not move selects that part, as with one layer selected
+        drag.current = { kind: "group", startX: mx, startY: my, items, snaps, box, clickSelect: onPickedLayer ? sel : undefined };
         frozenSize.current = { w: layout.widthMm, h: layout.heightMm };
         capturePointer(e.currentTarget, e.pointerId);
         previewRef.current = previewTargets(items);
@@ -1018,7 +1060,7 @@ export function GraphView({ graph }: { graph: Graph }) {
       const [mx, my] = toMm(e);
       const pts = shp.points ? layout.layers.find((x) => x.layer.id === layerId)?.shapePointsMm.get(shapeId)?.map((p) => ({ ...p })) : undefined;
       // pictures keep their proportions unless ⌥ is held
-      drag.current = { kind: "shapeHandle", layerId, shapeId, handle, startX: mx, startY: my, s: { ...mm }, shapeKind: shp.kind, lockAspect: shp.kind === "image" && shp.lockAspect !== false && !e.altKey, pts };
+      drag.current = { kind: "shapeHandle", layerId, shapeId, handle, startX: mx, startY: my, s: { ...mm }, shapeKind: shp.kind, lockAspect: shp.kind === "image" && shp.lockAspect !== false && !e.altKey, pts, orig: { x1: shp.x1, y1: shp.y1, x2: shp.x2, y2: shp.y2, points: shp.points?.map((q) => ({ ...q })) } };
       frozenSize.current = { w: layout.widthMm, h: layout.heightMm };
       capturePointer(e.currentTarget, e.pointerId);
       pauseHistory();
@@ -1035,7 +1077,7 @@ export function GraphView({ graph }: { graph: Graph }) {
       if (!shp || !mm) return;
       ctmRef.current = null;
       const [mx, my] = toMm(e);
-      drag.current = { kind: "cropHandle", layerId, shapeId, side, startX: mx, startY: my, s: { ...mm }, crop: { ...(shp.crop ?? { x: 0, y: 0, w: 1, h: 1 }) } };
+      drag.current = { kind: "cropHandle", layerId, shapeId, side, startX: mx, startY: my, s: { ...mm }, crop: { ...(shp.crop ?? { x: 0, y: 0, w: 1, h: 1 }) }, orig: { x1: shp.x1, y1: shp.y1, x2: shp.x2, y2: shp.y2, crop: shp.crop } };
       frozenSize.current = { w: layout.widthMm, h: layout.heightMm };
       capturePointer(e.currentTarget, e.pointerId);
       pauseHistory();
@@ -1049,8 +1091,8 @@ export function GraphView({ graph }: { graph: Graph }) {
       e.stopPropagation();
       ctmRef.current = null;
       const [mx, my] = toMm(e);
-      const sel = st.getState().ui.selection;
-      const layerId = ("layerId" in sel ? sel.layerId : undefined) ?? defaultLayer(graph)?.id;
+      // the selected layer, unless it is hidden: what is drawn into a hidden layer would not appear
+      const layerId = targetLayer(graph, st.getState().ui.selection)?.id;
       if (!layerId) return;
       if (drawTool === "polyline" || drawTool === "polygon") {
         // click by click; a click back on the first point closes a polygon
@@ -1152,7 +1194,7 @@ export function GraphView({ graph }: { graph: Graph }) {
         setMarquee(null);
         drag.current = null;
         frozenSize.current = null;
-        if (rect.x1 - rect.x0 < 0.5 && rect.y1 - rect.y0 < 0.5) {
+        if (!moved) {
           if (d.clickSel) select(d.clickSel); // ⌘-click without dragging: plain selection
           return;
         }
@@ -1252,7 +1294,8 @@ export function GraphView({ graph }: { graph: Graph }) {
         setDrawPreview(null);
         drag.current = null;
         frozenSize.current = null;
-        if (Math.hypot(x2 - d.startX, y2 - d.startY) >= 1) {
+        // a press that moved less than a click draws nothing (screen pixels, whatever the zoom)
+        if (Math.hypot(x2 - d.startX, y2 - d.startY) * pxPerMmRef.current >= CLICK_PX) {
           const r1 = (v: number) => Math.round(v * 10) / 10;
           const corner = drawOptsRef.current.cornerMm;
           const id = state.addShape(graph.id, d.layerId, d.tool, r1(d.startX), r1(d.startY), r1(x2), r1(y2), d.tool === "rect" && corner > 0 ? { cornerRadiusMm: corner } : undefined);
@@ -1290,7 +1333,12 @@ export function GraphView({ graph }: { graph: Graph }) {
         // a vertex of a polyline / polygon / freehand shape
         if (!final && !moved) return;
         if (final) {
-          writeShapePoints(d.layerId, d.shapeId, d.pts);
+          // put the shape back exactly as it was (history is paused), then record the result as one step
+          const o = d.orig;
+          st.getState().updateShape(graph.id, d.layerId, d.shapeId, (sh) => {
+            Object.assign(sh, { x1: o.x1, y1: o.y1, x2: o.x2, y2: o.y2 });
+            if (o.points) sh.points = o.points.map((q) => ({ ...q }));
+          });
           resumeHistory();
           if (!moved) {
             drag.current = null;
@@ -1325,7 +1373,12 @@ export function GraphView({ graph }: { graph: Graph }) {
         const s0 = d.s;
         if (!final && !moved) return;
         if (final) {
-          writeShape(d.layerId, d.shapeId, s0);
+          // put the shape back exactly as it was (history is paused), then record the result as one step
+          const o = d.orig;
+          st.getState().updateShape(graph.id, d.layerId, d.shapeId, (sh) => {
+            Object.assign(sh, { x1: o.x1, y1: o.y1, x2: o.x2, y2: o.y2 });
+            if (o.points) sh.points = o.points.map((q) => ({ ...q }));
+          });
           resumeHistory();
           if (!moved) {
             drag.current = null;
@@ -1383,13 +1436,28 @@ export function GraphView({ graph }: { graph: Graph }) {
         if (!final && !moved) return;
         const s0 = d.s;
         const c0 = d.crop;
+        // the box is in canvas mm; a picture attached to the axes stores axis values
+        const cll = layout.layers.find((x) => x.layer.id === d.layerId);
         const writeCrop = (mm: ShapeMm, crop: typeof c0) =>
           st.getState().updateShape(graph.id, d.layerId, d.shapeId, (sh) => {
             const r1 = (v: number) => Math.round(v * 10) / 10;
-            Object.assign(sh, { x1: r1(mm.x1), y1: r1(mm.y1), x2: r1(mm.x2), y2: r1(mm.y2), crop: { x: +crop.x.toFixed(4), y: +crop.y.toFixed(4), w: +crop.w.toFixed(4), h: +crop.h.toFixed(4) } });
+            if (sh.coord === "data" && cll) {
+              const a = cll.toData(mm.x1, mm.y1);
+              const b = cll.toData(mm.x2, mm.y2);
+              Object.assign(sh, { x1: a.x, y1: a.y, x2: b.x, y2: b.y });
+            } else Object.assign(sh, { x1: r1(mm.x1), y1: r1(mm.y1), x2: r1(mm.x2), y2: r1(mm.y2) });
+            sh.crop = { x: +crop.x.toFixed(4), y: +crop.y.toFixed(4), w: +crop.w.toFixed(4), h: +crop.h.toFixed(4) };
           });
         if (final) {
-          writeCrop(s0, c0);
+          // put the picture back exactly as it was (history is paused), then record the crop as one step;
+          // a press that did not move leaves no step
+          const o = d.orig;
+          st.getState().updateShape(graph.id, d.layerId, d.shapeId, (sh) => {
+            Object.assign(sh, { x1: o.x1, y1: o.y1, x2: o.x2, y2: o.y2 });
+            if (JSON.stringify(sh.crop ?? null) === JSON.stringify(o.crop ?? null)) return;
+            if (o.crop) sh.crop = { ...o.crop };
+            else delete sh.crop;
+          });
           resumeHistory();
           if (!moved) {
             drag.current = null;
@@ -1454,6 +1522,7 @@ export function GraphView({ graph }: { graph: Graph }) {
         ctmRef.current = null;
         // one store write = one undo step for the whole group
         if (moved) flushSync(() => placeObjects(d.items, d.snaps, gdx, gdy));
+        else if (d.clickSelect) select(d.clickSelect);
         return;
       }
       if (d.kind === "zoomRect") {
@@ -1466,19 +1535,26 @@ export function GraphView({ graph }: { graph: Graph }) {
         drag.current = null;
         frozenSize.current = null;
         const ll = layout.layers.find((x) => x.layer.id === d.layerId);
-        if (!ll || (Math.abs(dx) < 1 && Math.abs(dy) < 1)) return;
-        const xa = ll.x.scale.invert(Math.min(d.startX, mx));
-        const xb = ll.x.scale.invert(Math.max(d.startX, mx));
-        const ya = ll.y.scale.invert(Math.max(d.startY, my));
-        const yb = ll.y.scale.invert(Math.min(d.startY, my));
+        // a press that moved less than a click is not a zoom (screen pixels, whatever the zoom of the view)
+        if (!ll || !moved) return;
         const lay = graph.layers.find((x) => x.id === d.layerId);
         if (!lay) return;
-        const before = { x: axisRange(lay.axes.x), y: axisRange(lay.axes.y) };
-        const after = {
-          x: !lay.axes.x.scale || !ll.x.scale.categories ? { auto: false, from: Math.min(xa, xb), to: Math.max(xa, xb) } : before.x,
-          y: !ll.y.scale.categories ? { auto: false, from: Math.min(ya, yb), to: Math.max(ya, yb) } : before.y,
-        };
-        if (after.x === before.x && after.y === before.y) return;
+        // the rectangle's edges: left and right for X; bottom and top for the Y axes (each through its own scale).
+        // Every axis keeps the direction it is shown in (reversed, or a range typed high to low).
+        const left = Math.min(d.startX, mx);
+        const right = Math.max(d.startX, mx);
+        const bottom = Math.max(d.startY, my);
+        const top = Math.min(d.startY, my);
+        const zoomed = (a: Layer["axes"]["x"], g: LayerLayout["x"], near: number, far: number): AxisRange =>
+          g.scale.categories ? axisRange(a) : { auto: false, ...zoomedRange(g.scale.invert, near, far, !!a.reversed) };
+        const before: ZoomRanges = { x: axisRange(lay.axes.x), y: axisRange(lay.axes.y) };
+        const after: ZoomRanges = { x: zoomed(lay.axes.x, ll.x, left, right), y: zoomed(lay.axes.y, ll.y, bottom, top) };
+        if (lay.axes.y2 && ll.y2) {
+          before.y2 = axisRange(lay.axes.y2);
+          after.y2 = zoomed(lay.axes.y2, ll.y2, bottom, top);
+        }
+        const same = (a?: AxisRange, b?: AxisRange) => !a || !b || sameRange(a, b);
+        if (same(after.x, before.x) && same(after.y, before.y) && same(after.y2, before.y2)) return;
         // remember the step for the "Undo zoom" button; steps that were undone another way are dropped
         const key = `${graph.id}/${lay.id}`;
         const kept = (zoomSteps.get(key) ?? []).slice(0, zoomStepIndex(graph.id, lay) + 1);
@@ -1486,6 +1562,7 @@ export function GraphView({ graph }: { graph: Graph }) {
         state.updateLayer(graph.id, d.layerId, (l) => {
           Object.assign(l.axes.x, after.x);
           Object.assign(l.axes.y, after.y);
+          if (after.y2 && l.axes.y2) Object.assign(l.axes.y2, after.y2);
         });
         return;
       }
@@ -1525,25 +1602,8 @@ export function GraphView({ graph }: { graph: Graph }) {
             return;
           }
         }
-        const f = { ...d.frame };
-        const min = 8;
-        if (d.corner.includes("e")) f.wMm = Math.max(min, r(d.frame.wMm + dx));
-        if (d.corner.includes("s")) f.hMm = Math.max(min, r(d.frame.hMm + dy));
-        if (d.corner.includes("w")) {
-          const w = Math.max(min, r(d.frame.wMm - dx));
-          f.xMm = r(d.frame.xMm + d.frame.wMm - w);
-          f.wMm = w;
-        }
-        if (d.corner.includes("n")) {
-          const h = Math.max(min, r(d.frame.hMm - dy));
-          f.yMm = r(d.frame.yMm + d.frame.hMm - h);
-          f.hMm = h;
-        }
-        if (e.shiftKey) {
-          const sz = Math.max(f.wMm, f.hMm);
-          f.wMm = sz;
-          f.hMm = sz;
-        }
+        // the opposite corner stays put, also when Shift makes the frame square
+        const f = resizeFrame(d.frame, d.corner, dx, dy, e.shiftKey);
         state.updateLayer(graph.id, d.layerId, (l) => void (l.frame = f));
         if (final) {
           drag.current = null;
@@ -1649,7 +1709,7 @@ export function GraphView({ graph }: { graph: Graph }) {
       const hit = pointNear(layout.layers, mx, my, { fits: true });
       const fmt = (v: number) => Number(v.toPrecision(6)).toString();
       const yErr = hit ? hit.ll.data.get(hit.plot.id)?.yErr : undefined;
-      setReader(hit ? { xPx: hit.px * pxPerMm, yPx: hit.py * pxPerMm, text: `${hit.plot.name}: x = ${fmt(hit.x)}, y = ${fmt(hit.y)}${yErr ? ` ± ${fmt(yErr[hit.i])}` : ""}` } : null);
+      setReader(hit ? { xPx: hit.px * pxPerMm, yPx: hit.py * pxPerMm, text: `${markupToPlain(hit.plot.name)}: x = ${fmt(hit.x)}, y = ${fmt(hit.y)}${yErr ? ` ± ${fmt(yErr[hit.i])}` : ""}` } : null);
     },
     [layout, pxPerMm, rangePick, toMm],
   );
@@ -1665,6 +1725,28 @@ export function GraphView({ graph }: { graph: Graph }) {
   }, []);
 
   // inline editing ---------------------------------------------------------
+  /**
+   * The text typed into a label. A label left empty would be invisible and could not be clicked any more, so it is
+   * deleted instead (one undo step: ⌘Z brings it back).
+   */
+  const commitLabel = useCallback(
+    (layerId: string, textId: string, v: string) => {
+      const state = st.getState();
+      const layer = state.project.graphs.find((g) => g.id === graph.id)?.layers.find((l) => l.id === layerId);
+      if (!layer?.texts.some((x) => x.id === textId)) return; // gone already (the editor commits on Enter and on blur)
+      if (v.trim()) {
+        state.updateLayer(graph.id, layerId, (l) => {
+          const tt = l.texts.find((x) => x.id === textId);
+          if (tt) tt.text = v;
+        });
+        return;
+      }
+      state.updateLayer(graph.id, layerId, (l) => void (l.texts = l.texts.filter((x) => x.id !== textId)));
+      const sel = st.getState().ui.selection;
+      if (sel.kind === "text" && sel.textId === textId) st.getState().setSelection({ kind: "canvas", graphId: graph.id });
+    },
+    [graph.id, st],
+  );
   const openEditor = useCallback(
     (value: string, xMm: number, yMm: number, widthMm: number, sizePt: number, commit: (v: string) => void, rotate?: number) => {
       setEdit({ value, xPx: xMm * pxPerMm, yPx: yMm * pxPerMm, widthPx: Math.max(60, widthMm * pxPerMm), fontPx: ptToMm(sizePt) * pxPerMm, commit, rotate });
@@ -1704,15 +1786,10 @@ export function GraphView({ graph }: { graph: Graph }) {
         const t = ll.layer.texts.find((x) => x.id === sel.textId);
         const pos = ll.textMm.get(sel.textId);
         if (!t || !pos) return;
-        openEditor(t.text, t.anchor === "start" ? pos.x : pos.x - 15, pos.y - ptToMm(t.style.sizePt) * 0.9, 30, t.style.sizePt, (v) =>
-          state.updateLayer(graph.id, ll.layer.id, (l) => {
-            const tt = l.texts.find((x) => x.id === sel.textId);
-            if (tt) tt.text = v;
-          }),
-        );
+        openEditor(t.text, t.anchor === "start" ? pos.x : pos.x - 15, pos.y - ptToMm(t.style.sizePt) * 0.9, 30, t.style.sizePt, (v) => commitLabel(ll.layer.id, sel.textId, v));
       }
     },
-    [graph.id, layout.layers, openEditor, st],
+    [graph.id, layout.layers, openEditor, commitLabel, st],
   );
 
   // Stable handler identities so memoized SVG layers are not re-rendered by handler churn.
@@ -1728,8 +1805,11 @@ export function GraphView({ graph }: { graph: Graph }) {
   // keyboard -----------------------------------------------------------------
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // taken already (Esc that closed a menu), typed into a field, or meant for an open dialog
+      if (e.defaultPrevented) return;
       const target = e.target as HTMLElement;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) return;
+      if (dialogOpen()) return;
       const state = st.getState();
       if (state.ui.activeTab?.kind !== "graph" || state.ui.activeTab.id !== graph.id) return;
       const sel = state.ui.selection;
@@ -1812,17 +1892,12 @@ export function GraphView({ graph }: { graph: Graph }) {
     // commands that need the selection of this view (their keys are the user's to choose)
     const onGraphCommand = (e: Event) => {
       const state = st.getState();
-      if (state.ui.activeTab?.id !== graph.id) return;
+      if (state.ui.activeTab?.id !== graph.id || dialogOpen()) return;
       const id = (e as CustomEvent<string>).detail;
-      const sel = state.ui.selection;
       if (id === "group") groupSelection();
       else if (id === "ungroup") ungroupSelection();
-      else if (id === "duplicate") {
-        if (sel.kind === "shape" || sel.kind === "text" || sel.kind === "layer" || multi.length) {
-          copySelection();
-          pasteAll();
-        }
-      } else if (graph.animation?.enabled) {
+      else if (id === "duplicate") duplicateSelection();
+      else if (graph.animation?.enabled) {
         if (id === "animStepBack") stepFrame(graph, -1);
         else if (id === "animStepForward") stepFrame(graph, 1);
         else if (id === "animFirst") stepFrame(graph, "first");
@@ -1837,13 +1912,14 @@ export function GraphView({ graph }: { graph: Graph }) {
     const onPaste = (e: ClipboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+      if (dialogOpen()) return;
       const state = st.getState();
       if (state.ui.activeTab?.kind !== "graph" || state.ui.activeTab.id !== graph.id) return;
       const files = Array.from(e.clipboardData?.files ?? []).filter((f) => f.type.startsWith("image/"));
       if (!files.length) return;
       e.preventDefault();
-      const sel = state.ui.selection;
-      for (const f of files) void fileToDataUrl(f).then((url) => insertImageIntoGraph(graph.id, url, { layerId: "layerId" in sel ? sel.layerId : undefined, name: f.name || "Pasted image" }));
+      const layerId = targetLayer(currentGraph(), state.ui.selection)?.id;
+      for (const f of files) void fileToDataUrl(f).then((url) => insertImageIntoGraph(graph.id, url, { layerId, name: f.name || "Pasted image" }));
     };
     window.addEventListener("paste", onPaste);
     return () => {
@@ -1859,12 +1935,16 @@ export function GraphView({ graph }: { graph: Graph }) {
    * Copy the whole selection: layers go to the layer clipboard (keeping their relative positions), shapes
    * and texts to the object clipboard. Objects attached to the axes of a copied layer travel with it.
    */
-  const copySelection = () => {
+  /**
+   * What the selection holds that can be copied: its layers (with everything on them) and the shapes and texts that
+   * are not on a selected layer, each with the layer it is on.
+   */
+  const collectSelection = (): { layers: Layer[]; items: ClipItem[] } => {
     const state = st.getState();
-    const all = [state.ui.selection, ...multi];
+    const all = [state.ui.selection, ...state.ui.multi];
     const layerIds = new Set(all.filter((x) => x.kind === "layer").map((x) => (x as { layerId: string }).layerId));
     const layers = graph.layers.filter((l) => layerIds.has(l.id));
-    const items: NonNullable<typeof state.ui.objectClipboard> = [];
+    const items: ClipItem[] = [];
     for (const it of all) {
       if (!("layerId" in it)) continue;
       const l = layerById(it.layerId);
@@ -1872,36 +1952,69 @@ export function GraphView({ graph }: { graph: Graph }) {
       if (layerIds.has(l.id)) continue; // the layer copy already carries its own shapes and texts
       if (it.kind === "shape") {
         const sh = l.shapes?.find((x) => x.id === it.shapeId);
-        if (sh) items.push({ kind: "shape", shape: sh });
+        if (sh) items.push({ kind: "shape", shape: sh, layerId: l.id });
       } else if (it.kind === "text") {
         const t = l.texts.find((x) => x.id === it.textId);
-        if (t) items.push({ kind: "text", text: t });
+        if (t) items.push({ kind: "text", text: t, layerId: l.id });
       }
     }
+    return { layers, items };
+  };
+
+  const copySelection = () => {
+    const state = st.getState();
+    const { layers, items } = collectSelection();
     if (!layers.length && !items.length) return;
     state.setLayerClipboard(layers.length ? layers : null);
-    state.setObjectClipboard(items.length ? items : null);
+    state.setObjectClipboard(items.length ? items.map(withoutLayer) : null);
     const parts = [layers.length ? `${layers.length} layer${layers.length > 1 ? "s" : ""}` : "", items.length ? `${items.length} object${items.length > 1 ? "s" : ""}` : ""].filter(Boolean);
     useDialogs.getState().showToast(`${parts.join(" and ")} copied`);
   };
 
-  /** Paste the layer clipboard (as a group, one undo step) and the object clipboard, and select everything pasted. */
-  const pasteAll = () => {
-    const state = st.getState();
-    const layers = state.ui.layerClipboard ?? [];
-    const copies = prepareLayerCopies(layers);
+  /** Add copies of layers and objects to the figure (one undo step) and select everything added. */
+  const placeCopies = (layers: Layer[], items: ClipItem[], step: number, paste: boolean) => {
+    const copies = prepareLayerCopies(layers, 5 * step);
     const pasted: Selection[] = copies.map((l) => ({ kind: "layer", graphId: graph.id, layerId: l.id }));
-    const objects = prepareObjectCopies(copies[0]?.id);
+    // pasted objects go on the first pasted layer (or the selected one); duplicated ones stay on their own layer
+    const objects = prepareObjectCopies(items, 3 * step, paste ? copies[0]?.id : undefined);
     pasted.push(...objects.selections);
     if (!pasted.length) return;
-    state.addGraphItems(graph.id, copies, objects.shapes, objects.texts);
+    st.getState().addGraphItems(graph.id, copies, objects.shapes, objects.texts);
     shiftSelecting.current = true;
     st.getState().setSelection(pasted[0]);
     setMulti(pasted.slice(1));
   };
 
-  /** Clones of clipboard layers with fresh ids, offset by 5 mm, named uniquely (relative positions kept). */
-  const prepareLayerCopies = (layers: Layer[]): Layer[] => {
+  /**
+   * Paste the layer clipboard (as a group, one undo step) and the object clipboard, and select everything pasted.
+   * Pasting the same clipboard again on this figure puts each copy one step (5 mm for layers, 3 mm for objects)
+   * further, so copies do not land on top of each other.
+   */
+  const pasteAll = () => {
+    const state = st.getState();
+    const layers = state.ui.layerClipboard ?? [];
+    const objects = state.ui.objectClipboard ?? [];
+    const last = lastPaste.get(graph.id);
+    const step = last && last.layers === state.ui.layerClipboard && last.objects === state.ui.objectClipboard ? last.step + 1 : 1;
+    lastPaste.set(graph.id, { layers: state.ui.layerClipboard, objects: state.ui.objectClipboard, step });
+    placeCopies(layers, objects, step, true);
+  };
+
+  /**
+   * Duplicate: copies of exactly what is selected, one step aside, each object on its own layer; the clipboard is
+   * left alone. A selection with nothing to copy (curves, axes) duplicates nothing.
+   */
+  const duplicateSelection = () => {
+    const { layers, items } = collectSelection();
+    if (!layers.length && !items.length) {
+      useDialogs.getState().showToast("Duplicate copies layers, labels and drawn objects; select one of those");
+      return;
+    }
+    placeCopies(layers, items, 1, false);
+  };
+
+  /** Clones of clipboard layers with fresh ids, offset by `off` mm, named uniquely (relative positions kept). */
+  const prepareLayerCopies = (layers: Layer[], off: number): Layer[] => {
     const names = graph.layers.map((x) => x.name);
     return layers.map((layer) => {
       const l: Layer = JSON.parse(JSON.stringify(layer));
@@ -1909,7 +2022,7 @@ export function GraphView({ graph }: { graph: Graph }) {
       renewPlotIds(l, uid);
       l.shapes?.forEach((sh) => (sh.id = uid()));
       l.texts.forEach((t) => (t.id = uid()));
-      l.frame = { ...l.frame, xMm: l.frame.xMm + 5, yMm: l.frame.yMm + 5 };
+      l.frame = { ...l.frame, xMm: l.frame.xMm + off, yMm: l.frame.yMm + off };
       l.name = uniqueName(l.name, names);
       names.push(l.name);
       return l;
@@ -1932,26 +2045,20 @@ export function GraphView({ graph }: { graph: Graph }) {
   };
 
   /**
-   * Copies of the clipboard objects for a target layer (the selected one by default), offset by 3 mm, with
-   * fresh ids. Objects attached to the axes keep that attachment on the target layer's axes.
+   * Copies of objects with fresh ids, offset by `off` mm, each on `targetLayerId`, else on the layer it came from
+   * (duplicate), else on the first layer pasted with it, else on the selected (shown) layer. Objects attached to the
+   * axes keep that attachment on the axes of the layer they land on.
    */
-  const prepareObjectCopies = (targetLayerId?: string): { shapes: { layerId: string; shape: Shape }[]; texts: { layerId: string; text: TextItem }[]; selections: Selection[] } => {
-    const none = { shapes: [], texts: [], selections: [] };
-    const state = st.getState();
-    const items = state.ui.objectClipboard;
-    if (!items?.length) return none;
-    const sel = state.ui.selection;
-    const layerId = targetLayerId ?? ("layerId" in sel ? sel.layerId : undefined) ?? defaultLayer(graph)?.id;
-    const ll = layout.layers.find((x) => x.layer.id === layerId);
-    if (!layerId || !ll) {
-      // pasting into a layer that is only being created now: objects land in mm coordinates
-      if (!layerId) return none;
-    }
-    const off = 3;
+  const prepareObjectCopies = (items: ClipItem[], off: number, targetLayerId?: string): { shapes: { layerId: string; shape: Shape }[]; texts: { layerId: string; text: TextItem }[]; selections: Selection[] } => {
     const shapes: { layerId: string; shape: Shape }[] = [];
     const texts: { layerId: string; text: TextItem }[] = [];
     const selections: Selection[] = [];
+    const fallback = targetLayer(graph, st.getState().ui.selection)?.id;
     for (const it of items) {
+      const layerId = targetLayerId ?? (it.layerId && graph.layers.some((l) => l.id === it.layerId) ? it.layerId : undefined) ?? fallback;
+      if (!layerId) continue;
+      // (a layer that is only being created now has no layout: objects land in mm coordinates)
+      const ll = layout.layers.find((x) => x.layer.id === layerId);
       if (it.kind === "shape") {
         const src = it.shape;
         // work in mm so the offset is visible regardless of the coordinate mode
@@ -1994,11 +2101,16 @@ export function GraphView({ graph }: { graph: Graph }) {
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
+    // the zoom before rounding: slow trackpad scrolling gives steps smaller than the stored precision (1 %),
+    // which add up here instead of being rounded away one by one
+    let acc: number | null = null;
     const onWheel = (e: WheelEvent) => {
       if (!(e.metaKey || e.ctrlKey)) return;
       e.preventDefault();
       const z = st.getState().ui.zoom[graph.id] || 1;
-      setZoom(z * Math.exp(-e.deltaY * 0.002)); // one mouse notch ≈ ×1.2, trackpad steps are finer
+      const next = wheelZoom(acc, z, Math.exp(-e.deltaY * 0.002), ZOOM_MIN, ZOOM_MAX); // one mouse notch ≈ ×1.2, trackpad steps are finer
+      acc = next.acc;
+      if (next.zoom !== z) st.getState().setZoom(graph.id, next.zoom);
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
@@ -2078,8 +2190,7 @@ export function GraphView({ graph }: { graph: Graph }) {
 
   const addText = () => {
     const state = st.getState();
-    const sel = state.ui.selection;
-    const layer = ("layerId" in sel ? layerById(sel.layerId) : undefined) ?? defaultLayer(graph);
+    const layer = targetLayer(graph, state.ui.selection);
     if (!layer) return;
     const t: TextItem = {
       id: uid(),
@@ -2092,12 +2203,7 @@ export function GraphView({ graph }: { graph: Graph }) {
     };
     state.updateLayer(graph.id, layer.id, (l) => void l.texts.push(t));
     state.setSelection({ kind: "text", graphId: graph.id, layerId: layer.id, textId: t.id });
-    openEditor(t.text, t.xMm - 15, t.yMm - ptToMm(9) * 0.9, 30, 9, (v) =>
-      state.updateLayer(graph.id, layer.id, (l) => {
-        const tt = l.texts.find((x) => x.id === t.id);
-        if (tt) tt.text = v;
-      }),
-    );
+    openEditor(t.text, t.xMm - 15, t.yMm - ptToMm(9) * 0.9, 30, 9, (v) => commitLabel(layer.id, t.id, v));
   };
 
   /**
@@ -2124,6 +2230,7 @@ export function GraphView({ graph }: { graph: Graph }) {
     const told = (res: ExcludeResult, excluded: boolean) =>
       toast(res.error ?? (!res.moved ? "No points there." : excluded ? `${res.moved === 1 ? "The point is" : `${res.moved} points are`} now in the column “${res.column}”. Right-click ${res.moved === 1 ? "it" : "one"} to bring it back.` : `${res.moved === 1 ? "The point is" : `${res.moved} points are`} back in “${res.column}”.`));
     // the data point under the pointer: exclude it (or bring it back), or show its cell
+    if (!drag.current) ctmRef.current = null;
     const [pmx, pmy] = toMm(e);
     const hit = pointNear(layout.layers, pmx, pmy, { prefer: sel.kind === "plot" ? sel.plotId : undefined });
     if (hit) {
@@ -2140,7 +2247,7 @@ export function GraphView({ graph }: { graph: Graph }) {
     const valuePlots = dataCurves(state.project, graph, "values").length;
     if (sel.kind === "layer") {
       items.push(
-        { label: multi.length ? "Duplicate selection" : "Duplicate layer", shortcut: keyHint("duplicate"), onSelect: () => { copySelection(); pasteAll(); } },
+        { label: multi.length ? "Duplicate selection" : "Duplicate layer", shortcut: keyHint("duplicate"), onSelect: duplicateSelection },
         { label: multi.length ? "Copy selection" : "Copy layer", shortcut: formatKeys("Mod+C"), onSelect: copySelection },
         { label: "Paste", shortcut: formatKeys("Mod+V"), disabled: !state.ui.layerClipboard?.length && !state.ui.objectClipboard?.length, onSelect: pasteAll },
         { label: "Copy to new figure", onSelect: copyToNewFigure },
@@ -2249,7 +2356,7 @@ export function GraphView({ graph }: { graph: Graph }) {
     } else if (sel.kind === "text") {
       items.push(
         { label: "Copy", shortcut: formatKeys("Mod+C"), onSelect: copySelection },
-        { label: "Duplicate", shortcut: keyHint("duplicate"), onSelect: () => { copySelection(); pasteAll(); } },
+        { label: "Duplicate", shortcut: keyHint("duplicate"), onSelect: duplicateSelection },
         { label: "Group selection", shortcut: keyHint("group"), disabled: multi.length < 1, onSelect: groupSelection },
         { label: "Ungroup", shortcut: keyHint("ungroup"), disabled: !groupMembersOf(sel), onSelect: ungroupSelection },
         { type: "sep" },
@@ -2263,7 +2370,7 @@ export function GraphView({ graph }: { graph: Graph }) {
       const nObj = multi.length + 1;
       items.push(
         { label: "Copy", shortcut: formatKeys("Mod+C"), onSelect: copySelection },
-        { label: "Duplicate", shortcut: keyHint("duplicate"), onSelect: () => { copySelection(); pasteAll(); } },
+        { label: "Duplicate", shortcut: keyHint("duplicate"), onSelect: duplicateSelection },
         { label: "Group selection", shortcut: keyHint("group"), disabled: multi.length < 1, onSelect: groupSelection },
         { label: "Ungroup", shortcut: keyHint("ungroup"), disabled: !groupMembersOf(sel), onSelect: ungroupSelection },
         { type: "sep" },
@@ -2422,8 +2529,7 @@ export function GraphView({ graph }: { graph: Graph }) {
           className="btn small"
           title="Plot a function y = f(x)"
           onClick={() => {
-            const sel = st.getState().ui.selection;
-            useDialogs.getState().setFunctionDialog({ graphId: graph.id, layerId: ("layerId" in sel ? sel.layerId : undefined) ?? defaultLayer(graph)?.id ?? "new" });
+            useDialogs.getState().setFunctionDialog({ graphId: graph.id, layerId: targetLayer(graph, st.getState().ui.selection)?.id ?? "new" });
           }}
         >
           <Icon name="functionF" size={13} /> Function
@@ -2788,6 +2894,7 @@ export function GraphView({ graph }: { graph: Graph }) {
                       st.getState().updateLayer(graph.id, ll.layer.id, (l) => {
                         Object.assign(l.axes.x, step.before.x);
                         Object.assign(l.axes.y, step.before.y);
+                        if (step.before.y2 && l.axes.y2) Object.assign(l.axes.y2, step.before.y2);
                       })
                     }
                   >

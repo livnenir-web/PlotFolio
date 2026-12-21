@@ -6,7 +6,7 @@ import { useContextMenu, type MenuItem } from "../ui/ContextMenu";
 import { exportSheetCsv } from "../export/csv";
 import { confirmDialog } from "../ui/confirm";
 import { popOutTab } from "./popout";
-import { useDialogs } from "./dialogs";
+import { putAwayStart, useDialogs } from "./dialogs";
 import { keyHint } from "./shortcuts";
 import { createPortal } from "react-dom";
 import { layoutGraph } from "../graph/layout";
@@ -70,6 +70,17 @@ interface ItemRef {
 const sameItems = (a: ItemRef[], b: ItemRef[]) => a.length === b.length && a.every((x, i) => x.id === b[i].id && x.name === b[i].name && x.folderId === b[i].folderId);
 const NO_FOLDERS: Folder[] = [];
 
+/** The question before a sheet is deleted: it names the figures that plot its data, which would be left with empty curves. */
+function deleteSheetQuestion(sheetId: string, name: string): string {
+  const users = useStore
+    .getState()
+    .project.graphs.filter((g) => g.layers.some((l) => l.plots.some((p) => p.type !== "function" && p.source.sheetId === sheetId)))
+    .map((g) => `“${g.name}”`);
+  if (!users.length) return `Delete sheet "${name}"?`;
+  const list = users.length === 1 ? users[0] : `${users.slice(0, -1).join(", ")} and ${users[users.length - 1]}`;
+  return `Delete sheet "${name}"?\n\n${users.length === 1 ? "The figure" : "The figures"} ${list} ${users.length === 1 ? "plots" : "plot"} its data. Their curves from this sheet will be empty. Undo brings the sheet back.`;
+}
+
 export const Sidebar = memo(function Sidebar() {
   // the tree needs only ids, names and folders: compare by value so content edits do not re-render it
   const sheets = useStoreEq((s) => s.project.sheets.map((x): ItemRef => ({ id: x.id, name: x.name, folderId: x.folderId ?? null })), sameItems);
@@ -77,7 +88,19 @@ export const Sidebar = memo(function Sidebar() {
   const folders = useStore((s) => s.project.folders ?? NO_FOLDERS);
   const activeTab = useStore((s) => s.ui.activeTab);
   const currentFolderId = useStore((s) => s.ui.currentFolderId);
-  const openTab = useStore((s) => s.openTab);
+  // asking for a sheet or figure from the list shows it: the start screen goes away
+  const openTab = (tab: TabRef) => {
+    putAwayStart();
+    useStore.getState().openTab(tab);
+  };
+  const newSheet = (folderId?: string | null) => {
+    putAwayStart();
+    if (folderId !== undefined) st.getState().setCurrentFolder(folderId);
+    st.getState().addSheet();
+  };
+  // an item whose folder is gone (an undone "New folder" in older files) is listed at the root, where it can be found
+  const folderIds = new Set(folders.map((f) => f.id));
+  const placeOf = (x: ItemRef) => (x.folderId && folderIds.has(x.folderId) ? x.folderId : null);
   const [renaming, setRenaming] = useState<{ kind: "sheet" | "graph" | "folder"; id: string } | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null | undefined>(undefined);
   // where a dragged row would land between its neighbors
@@ -128,7 +151,7 @@ export const Sidebar = memo(function Sidebar() {
         { type: "sep" },
         { label: "Export as CSV…", onSelect: () => void exportSheetCsv(sheet) },
         { type: "sep" },
-        { label: "Delete", onSelect: () => void confirmDialog(`Delete sheet "${sheet.name}"?`).then((ok) => ok && useStore.getState().deleteSheet(tab.id)) },
+        { label: "Delete", onSelect: () => void confirmDialog(deleteSheetQuestion(tab.id, sheet.name)).then((ok) => ok && useStore.getState().deleteSheet(tab.id)) },
       ];
     }
     const g = s.project.graphs.find((x) => x.id === tab.id)!;
@@ -144,7 +167,7 @@ export const Sidebar = memo(function Sidebar() {
   };
 
   const folderMenu = (f: Folder): MenuItem[] => [
-    { label: "New sheet here", onSelect: () => { st.getState().setCurrentFolder(f.id); st.getState().addSheet(); } },
+    { label: "New sheet here", onSelect: () => newSheet(f.id) },
     { label: "New graph here", onSelect: () => { st.getState().setCurrentFolder(f.id); st.getState().addGraph(); } },
     { label: "New sub-folder", onSelect: () => setRenaming({ kind: "folder", id: st.getState().addFolder("New folder", f.id) }) },
     { type: "sep" },
@@ -290,8 +313,8 @@ export const Sidebar = memo(function Sidebar() {
 
   const renderFolder = (parentId: string | null, depth: number): React.ReactNode => {
     const subs = folders.filter((f) => f.parentId === parentId && (!query || folderHasMatch(f.id)));
-    const sh = sheets.filter((s) => (s.folderId ?? null) === parentId && matches(s.name));
-    const gr = graphs.filter((g) => (g.folderId ?? null) === parentId && matches(g.name));
+    const sh = sheets.filter((s) => placeOf(s) === parentId && matches(s.name));
+    const gr = graphs.filter((g) => placeOf(g) === parentId && matches(g.name));
     return (
       <>
         {subs.map((f) => {
@@ -342,7 +365,7 @@ export const Sidebar = memo(function Sidebar() {
   const newMenu = (e: React.MouseEvent) => {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     openMenu({ clientX: r.left, clientY: r.bottom + 2 }, [
-      { label: "New sheet", onSelect: () => st.getState().addSheet() },
+      { label: "New sheet", onSelect: () => newSheet() },
       { label: "New graph", onSelect: () => st.getState().addGraph() },
       { label: "New folder", onSelect: () => setRenaming({ kind: "folder", id: st.getState().addFolder("New folder", currentFolderId) }) },
     ]);
@@ -360,7 +383,7 @@ export const Sidebar = memo(function Sidebar() {
       onContextMenu={(e) => {
         if ((e.target as HTMLElement).closest(".item")) return;
         openMenu(e, [
-          { label: "New sheet", onSelect: () => { st.getState().setCurrentFolder(null); st.getState().addSheet(); } },
+          { label: "New sheet", onSelect: () => newSheet(null) },
           { label: "New graph", onSelect: () => { st.getState().setCurrentFolder(null); st.getState().addGraph(); } },
           { label: "New folder", onSelect: () => setRenaming({ kind: "folder", id: st.getState().addFolder("New folder", null) }) },
           { type: "sep" },

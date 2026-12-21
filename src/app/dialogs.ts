@@ -1,15 +1,24 @@
 import { create } from "zustand";
 import type { XlsxWorkbook } from "../io/importXlsx";
+import { useStore } from "../model/store";
 
 export interface ImportSource {
   name: string;
   text?: string;
   workbook?: XlsxWorkbook;
+  /** set by the queue: tells two files of the same name apart */
+  seq?: number;
 }
 
 interface DialogState {
+  /** the file in the import dialog: the first of `importQueue` */
   importSource: ImportSource | null;
+  /** files waiting for the import dialog, one after the other (several files picked or dropped at once) */
+  importQueue: ImportSource[];
+  /** a source joins the queue (the dialog shows it when it is its turn); null closes the dialog and shows the next */
   setImportSource: (s: ImportSource | null) => void;
+  /** the start screen was put away for the project loaded as this `loadSeq` (see StartScreen) */
+  startDismissedSeq: number | null;
   plotDialog: { sheetId: string } | null;
   setPlotDialog: (v: { sheetId: string } | null) => void;
   exportDialog: { graphId: string } | null;
@@ -56,9 +65,17 @@ interface DialogState {
   showToast: (msg: string) => void;
 }
 
+let importSeq = 0;
+
 export const useDialogs = create<DialogState>((set) => ({
   importSource: null,
-  setImportSource: (importSource) => set({ importSource }),
+  importQueue: [],
+  setImportSource: (src) =>
+    set((s) => {
+      const queue = src ? [...s.importQueue, { ...src, seq: ++importSeq }] : s.importQueue.slice(1);
+      return { importQueue: queue, importSource: queue[0] ?? null };
+    }),
+  startDismissedSeq: null,
   plotDialog: null,
   setPlotDialog: (plotDialog) => set({ plotDialog }),
   exportDialog: null,
@@ -97,3 +114,9 @@ export const useDialogs = create<DialogState>((set) => ({
     setTimeout(() => set((s) => (s.toast === msg ? { toast: null } : {})), 3000);
   },
 }));
+
+/** Put the start screen away for the open project: an explicit request to see a sheet (the sidebar, New Sheet). */
+export function putAwayStart(): void {
+  const seq = useStore.getState().loadSeq;
+  if (useDialogs.getState().startDismissedSeq !== seq) useDialogs.setState({ startDismissedSeq: seq });
+}

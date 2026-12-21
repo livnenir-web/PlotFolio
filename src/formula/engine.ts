@@ -5,7 +5,10 @@ import { columnLetter } from "../model/defaults";
 const math = create(all, { number: "number" });
 
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const RESERVED = new Set(["i", "n", "pi", "e", "true", "false", "null", "Infinity", "NaN"]);
+/** Put in a formula in place of a reference to a column that was deleted; such a formula reports DELETED_REF_ERROR. */
+export const DELETED_REF = "deleted_column";
+export const DELETED_REF_ERROR = "Uses a deleted column";
+const RESERVED = new Set(["i", "n", "pi", "e", "true", "false", "null", "Infinity", "NaN", DELETED_REF]);
 
 function finite(xs: number[]): number[] {
   return xs.filter((v) => Number.isFinite(v));
@@ -60,7 +63,7 @@ export interface NameMap {
 }
 
 /** Builds the symbol table: column letters always, long names when they are valid identifiers. */
-export function buildNameMap(columns: Column[]): NameMap {
+export function buildNameMap(columns: readonly Column[]): NameMap {
   const byName = new Map<string, number>();
   columns.forEach((_, idx) => byName.set(columnLetter(idx), idx));
   columns.forEach((c, idx) => {
@@ -96,15 +99,132 @@ export function referencedColumnIndices(expr: string, names: NameMap): Set<numbe
   return collectRefs(node, names);
 }
 
+/**
+ * The names of the symbols of an expression that are values, i.e. not the name of a called function (`log10` in
+ * `log10(A)`). This is what the engine treats as a column reference when the name is in the sheet's name map.
+ */
+function valueSymbols(node: MathNode): string[] {
+  const out: string[] = [];
+  node.traverse((n, path, parent) => {
+    if (n.type !== "SymbolNode") return;
+    if (parent?.type === "FunctionNode" && path === "fn") return;
+    out.push((n as unknown as { name: string }).name);
+  });
+  return out;
+}
+
 function collectRefs(node: MathNode, names: NameMap): Set<number> {
   const refs = new Set<number>();
-  node.traverse((n) => {
-    if (n.type === "SymbolNode") {
-      const idx = names.byName.get((n as unknown as { name: string }).name);
-      if (idx !== undefined) refs.add(idx);
-    }
-  });
+  for (const name of valueSymbols(node)) {
+    const idx = names.byName.get(name);
+    if (idx !== undefined) refs.add(idx);
+  }
   return refs;
+}
+
+interface IdentToken {
+  start: number;
+  end: number;
+  name: string;
+  /** a function name (`log10` in `log10(A)`) or a property (`.x`): never a column reference */
+  notValue: boolean;
+}
+
+/** The identifiers of a formula with their places in the text, outside quoted strings, numbers and comments. */
+function identifierTokens(expr: string): IdentToken[] {
+  const out: IdentToken[] = [];
+  const len = expr.length;
+  let i = 0;
+  while (i < len) {
+    const ch = expr[i];
+    if (ch === '"' || ch === "'") {
+      i++;
+      while (i < len && expr[i] !== ch) i += expr[i] === "\\" ? 2 : 1;
+      i++;
+      continue;
+    }
+    if (ch === "#") {
+      // a comment runs to the end of the line
+      while (i < len && expr[i] !== "\n") i++;
+      continue;
+    }
+    if (/[0-9]/.test(ch) || (ch === "." && /[0-9]/.test(expr[i + 1] ?? ""))) {
+      const m = /^(?:0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)/.exec(expr.slice(i));
+      i += m ? m[0].length : 1;
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(ch)) {
+      let j = i + 1;
+      while (j < len && /[A-Za-z0-9_$]/.test(expr[j])) j++;
+      let before = i - 1;
+      while (before >= 0 && /\s/.test(expr[before])) before--;
+      let after = j;
+      while (after < len && /\s/.test(expr[after])) after++;
+      const notValue = expr[before] === "." || expr[after] === "(";
+      out.push({ start: i, end: j, name: expr.slice(i, j), notValue });
+      i = j;
+      continue;
+    }
+    i++;
+  }
+  return out;
+}
+
+/**
+ * Rewrite the column references of a formula: `rename(name)` gives the new text for a reference, or undefined to
+ * keep it. Which identifiers are references is decided as the engine does (parsed symbols that are values and are
+ * in `names`); quoted strings, function names and the formatting of the formula are left as they are.
+ */
+export function rewriteFormulaRefs(expr: string, names: NameMap, rename: (name: string) => string | undefined): string {
+  let refNames: Set<string>;
+  try {
+    refNames = new Set(valueSymbols(parseFormula(expr)).filter((n) => names.byName.has(n)));
+  } catch {
+    // a formula with a syntax error: every identifier that names a column counts
+    refNames = new Set(identifierTokens(expr).filter((t) => !t.notValue && names.byName.has(t.name)).map((t) => t.name));
+  }
+  if (refNames.size === 0) return expr;
+  let out = "";
+  let last = 0;
+  for (const t of identifierTokens(expr)) {
+    if (t.notValue || !refNames.has(t.name)) continue;
+    const next = rename(t.name);
+    if (next === undefined || next === t.name) continue;
+    out += expr.slice(last, t.start) + next;
+    last = t.end;
+  }
+  return last === 0 ? expr : out + expr.slice(last);
+}
+
+/**
+ * Keep the references of a sheet's formulas on the same columns when columns are inserted, deleted, moved or
+ * duplicated. `before` is the column order before the change and `after` the order after it (columns are matched
+ * by id; a copy is new and its formula is read in the old order like every other). A reference to a column that
+ * is gone becomes DELETED_REF, so the formula reports DELETED_REF_ERROR instead of reading another column.
+ * Rewrites the formulas of `after` in place.
+ */
+export function remapFormulaReferences(before: readonly Column[], after: Column[]): void {
+  if (!after.some((c) => c.formula?.trim())) return;
+  const oldNames = buildNameMap(before);
+  const newNames = buildNameMap(after);
+  const newIndex = new Map(after.map((c, i) => [c.id, i]));
+  const rename = (name: string): string | undefined => {
+    const oldIdx = oldNames.byName.get(name);
+    if (oldIdx === undefined) return undefined;
+    const ni = newIndex.get(before[oldIdx].id);
+    if (ni === undefined) return DELETED_REF;
+    if (newNames.byName.get(name) === ni) return name;
+    return columnLetter(ni);
+  };
+  for (const col of after) {
+    if (!col.formula?.trim()) continue;
+    const next = rewriteFormulaRefs(col.formula, oldNames, rename);
+    if (next !== col.formula) col.formula = next;
+  }
+}
+
+function usesDeletedColumn(node: MathNode): boolean {
+  return valueSymbols(node).includes(DELETED_REF);
 }
 
 function cellToScope(v: CellValue): number | string {
@@ -117,7 +237,7 @@ function cellToScope(v: CellValue): number | string {
 }
 
 interface EvalContext {
-  columns: Column[];
+  columns: readonly Column[];
   names: NameMap;
   rows: number;
 }
@@ -214,7 +334,7 @@ export function sheetRowCount(sheet: Sheet): number {
  * Recalculate the formula columns of the sheet in dependency order.
  * Mutates the columns in place (intended for use inside an immer producer).
  * With `changed` (column indices whose values or formula were edited) only the formulas that depend on
- * them, transitively, are re-evaluated; the other columns keep their values untouched.
+ * them, transitively, are re-evaluated; the other columns keep their values and their error message untouched.
  */
 export function recalculateSheet(sheet: Sheet, changed?: Set<number>): void {
   const cols = sheet.columns;
@@ -223,13 +343,16 @@ export function recalculateSheet(sheet: Sheet, changed?: Set<number>): void {
   if (formulaIdx.length === 0) return;
 
   const deps = new Map<number, Set<number>>();
+  // formulas that cannot be evaluated: a syntax error, or a reference to a deleted column
+  const fixedError = new Map<number, string>();
   for (const i of formulaIdx) {
     try {
-      deps.set(i, referencedColumnIndices(cols[i].formula!, names));
-      cols[i].formulaError = undefined;
+      const node = parseFormula(cols[i].formula!);
+      deps.set(i, collectRefs(node, names));
+      if (usesDeletedColumn(node)) fixedError.set(i, DELETED_REF_ERROR);
     } catch (e) {
       deps.set(i, new Set());
-      cols[i].formulaError = (e as Error).message;
+      fixedError.set(i, (e as Error).message);
     }
   }
 
@@ -249,6 +372,7 @@ export function recalculateSheet(sheet: Sheet, changed?: Set<number>): void {
       }
     }
   }
+  const ordered = new Set(order);
   // which formula columns need re-evaluation
   let dirty: Set<number>;
   if (!changed) dirty = new Set(formulaIdx);
@@ -272,8 +396,15 @@ export function recalculateSheet(sheet: Sheet, changed?: Set<number>): void {
   }
   const rows = sheetRowCount(sheet);
   for (const i of order) {
+    // a column that is not re-evaluated keeps its values and its message
+    if (!dirty.has(i)) continue;
     const col = cols[i];
-    if (col.formulaError || !dirty.has(i)) continue;
+    const err = fixedError.get(i);
+    if (err !== undefined) {
+      if (err === DELETED_REF_ERROR && col.values.length) col.values = [];
+      col.formulaError = err;
+      continue;
+    }
     const refs = deps.get(i)!;
     const refRows = [...refs].reduce((m, r) => Math.max(m, cols[r].values.length), 0);
     const n = refs.size ? refRows : rows;
@@ -282,6 +413,9 @@ export function recalculateSheet(sheet: Sheet, changed?: Set<number>): void {
     col.formulaError = res.error;
   }
   for (const i of formulaIdx) {
-    if (!order.includes(i)) cols[i].formulaError = "Circular reference";
+    if (ordered.has(i) || !dirty.has(i)) continue;
+    // a circular reference has no values: stale ones would look valid
+    if (cols[i].values.length) cols[i].values = [];
+    cols[i].formulaError = "Circular reference";
   }
 }

@@ -11,7 +11,8 @@ export function parseCustomTicks(text: string): CustomTick[] {
     if (!item) continue;
     const eq = item.indexOf("=");
     const valueText = eq >= 0 ? item.slice(0, eq).trim() : item;
-    const label = eq >= 0 ? item.slice(eq + 1).trim() : "";
+    // quotes around a label are not part of it: 1='MG1655' and 1="MG1655" mean 1=MG1655
+    const label = eq >= 0 ? item.slice(eq + 1).trim().replace(/^(['"‘’“”])(.*)(['"‘’“”])$/, "$2") : "";
     const value = Number(valueText.replace(/\s+/g, ""));
     if (!Number.isFinite(value)) continue;
     out.push(label ? { value, label } : { value });

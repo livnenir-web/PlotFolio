@@ -14,16 +14,16 @@ import { AnimationExportDialog } from "../export/AnimationExportDialog";
 import { ShortcutsDialog } from "./ShortcutsDialog";
 import { installShortcutKeys } from "./shortcutKeys";
 import { useDialogs } from "./dialogs";
-import { importFileObject, importPath } from "../io/importFiles";
+import { importFileObjects, importPaths } from "../io/importFiles";
 import { isTauri } from "../io/platform";
-import { clearAutosave, installViewMemory, loadAutosave, loadAutosaveView, otherAutosaves, startAutosave, updateTitle } from "../io/project";
+import { clearAutosave, installViewMemory, loadAutosave, loadAutosaveView, moveAutosaveAside, otherAutosaves, startAutosave, updateTitle } from "../io/project";
 import { installRefitWatcher } from "../fit/runFit";
 import { confirmDialog } from "../ui/confirm";
 import { SettingsDialog } from "./SettingsDialog";
 import { AboutDialog } from "./AboutDialog";
 import { installMenuListener } from "./menu";
 import { installOpenFileListener, openPendingFile, openStartupProject } from "./openFile";
-import { currentLabel, installClipboardSync, installQuitListener, installWindowFileSync, openProjectWindow } from "./windows";
+import { currentLabel, installClipboardSync, installQuitListener, installWindowFileSync, isBlankProject, openProjectWindow } from "./windows";
 import { fileToDataUrl, insertImageIntoGraph, isImagePath } from "../io/images";
 import { syncRecentMenu } from "../io/recent";
 import { installColumnDropHandler, isColumnDragFile } from "../io/columnDrop";
@@ -80,12 +80,9 @@ export default function App() {
         void updateTitle();
         return;
       }
-      // launched by double-clicking a project file: open it instead of offering recovery
-      if (await openPendingFile()) {
-        startAutosave();
-        void updateTitle();
-        return;
-      }
+      // launched by double-clicking a project file: it opens here, and unsaved work of the last session is still
+      // offered (in windows of its own). Autosave starts only after that question, so nothing is written over it.
+      const openedFile = await openPendingFile();
       const label = await currentLabel();
       if (label === "main") {
         const auto = await loadAutosave();
@@ -96,8 +93,14 @@ export default function App() {
         if (n > 0) {
           if (await confirmDialog(n === 1 ? "Recover the unsaved project from the last session?" : `Recover the ${n} unsaved projects from the last session?`)) {
             if (hasContent(auto)) {
-              useStore.getState().loadProject(auto!, null, autoView);
-              useStore.setState({ savedRef: null, dirty: true });
+              // this window may hold a file by now (double-clicked at launch, or opened while the question was up)
+              if (!openedFile && isBlankProject()) {
+                useStore.getState().loadProject(auto!, null, autoView);
+                useStore.setState({ savedRef: null, dirty: true });
+              } else {
+                const aside = await moveAutosaveAside();
+                if (aside) void openProjectWindow({ recover: aside });
+              }
             }
             for (const file of others) void openProjectWindow({ recover: file });
           } else {
@@ -167,8 +170,9 @@ export default function App() {
           else if (ev.payload.type === "drop") {
             setDragOver(false);
             const onGraph = useStore.getState().ui.activeTab?.kind === "graph";
-            // column drags and pictures dropped on a graph are handled by the graph drop handler
-            for (const p of ev.payload.paths) if (!isColumnDragFile(p) && !(onGraph && isImagePath(p))) void importPath(p);
+            // column drags and pictures dropped on a graph are handled by the graph drop handler; data files come
+            // up in the import dialog one after the other, a project opens as File ▸ Open does
+            void importPaths(ev.payload.paths.filter((p) => !isColumnDragFile(p) && !(onGraph && isImagePath(p))));
           }
         });
       });
@@ -182,11 +186,10 @@ export default function App() {
       e.preventDefault();
       setDragOver(false);
       if (isTauri()) return;
-      for (const f of Array.from(e.dataTransfer?.files ?? [])) {
-        const tab = useStore.getState().ui.activeTab;
-        if (f.type.startsWith("image/") && tab?.kind === "graph") void fileToDataUrl(f).then((url) => insertImageIntoGraph(tab.id, url, { name: f.name }));
-        else void importFileObject(f);
-      }
+      const tab = useStore.getState().ui.activeTab;
+      const files = Array.from(e.dataTransfer?.files ?? []);
+      for (const f of files) if (f.type.startsWith("image/") && tab?.kind === "graph") void fileToDataUrl(f).then((url) => insertImageIntoGraph(tab.id, url, { name: f.name }));
+      void importFileObjects(files.filter((f) => !(f.type.startsWith("image/") && tab?.kind === "graph")));
     };
     window.addEventListener("dragover", over);
     window.addEventListener("dragleave", leave);
@@ -258,7 +261,7 @@ export default function App() {
         </Group>
       </div>
       {dragOver && <div className="dropzone">Drop CSV, TSV, Excel or .plotproj files to import{activeTab?.kind === "graph" ? ", or an image to place it on the graph" : ""}</div>}
-      {importSource && <ImportDialog key={importSource.name} source={importSource} />}
+      {importSource && <ImportDialog key={importSource.seq ?? importSource.name} source={importSource} />}
       {plotDialog && <PlotDialog key={plotDialog.sheetId} sheetId={plotDialog.sheetId} />}
       {exportDialog && <ExportDialog graphId={exportDialog.graphId} />}
       {animationExport && <AnimationExportDialog graphId={animationExport.graphId} />}

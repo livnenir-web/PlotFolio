@@ -1,12 +1,14 @@
-import { memo, useMemo, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from "react";
+import { Children, memo, useMemo, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from "react";
 import type { Plot, Selection, TextItem, TextStyle } from "../../model/types";
 import type { AxisGeom, GraphLayout, LayerLayout, LegendGeom } from "../layout";
 import { markerRadiusMm, textItemBBox, tickLabelBox } from "../layout";
 import { MarkupText } from "../textMarkup";
 import { fmtMm, ptToMm } from "../units";
-import { bandPath as areaPath, cutPolylineEnd, dashArray, lineEndOf, linePath, type Pt, smoothPath, shapeSmoothing } from "../paths";
+import { bandPath as areaPath, cutPolylineEnd, dashArray, errorArm, lineEndOf, linePath, type Pt, smoothPath, shapeSmoothing } from "../paths";
 import { isLogScale } from "../ticks";
 import { BarG, BoxG, ColorScaleG, ContourG, HeatmapG, barPatternId } from "./plots2d";
+import type { AxisScale } from "../scales";
+import { escapeMarkup } from "../../model/markupEscape";
 import { Layer3DG } from "./Layer3D";
 import type { LineEnd, Shape } from "../../model/types";
 
@@ -177,6 +179,9 @@ const LayerG = memo(function LayerG({ ll, index, graphId, sel, layerMode, intera
   const layerSel = { kind: "layer", graphId, layerId } as const;
   const layerSelected = isSel(sel, (x) => x.kind === "layer");
   const axisSelected = (which: string) => isSel(sel, (x) => x.kind === "axis" && x.axis === which);
+  // symbols, error bars and data labels of points inside the axis ranges are drawn whole, also where they reach
+  // past the frame: then the clip moves from the group of all plots into each plot, around its lines and fills
+  const front = !ll.is3d && layer.plots.some((p) => hasFrontMarks(ll, p));
   const frameContent = (
     <>
       {interactive && (
@@ -197,9 +202,9 @@ const LayerG = memo(function LayerG({ ll, index, graphId, sel, layerMode, intera
       ) : (
         <>
           {[ll.x, ll.y, ll.y2].map((ag) => (ag ? <GridG key={ag.which} ll={ll} ag={ag} /> : null))}
-          <g className="plots" clipPath={`url(#${clipId})`}>
+          <g className="plots" clipPath={front ? undefined : `url(#${clipId})`}>
             {layer.plots.map((p) => (
-              <PlotG key={p.id} ll={ll} plot={p} graphId={graphId} selected={isSel(sel, (x) => x.kind === "plot" && x.plotId === p.id)} interactive={interactive} pd={pd} dbl={dbl} />
+              <PlotG key={p.id} ll={ll} plot={p} graphId={graphId} selected={isSel(sel, (x) => x.kind === "plot" && x.plotId === p.id)} interactive={interactive} pd={pd} dbl={dbl} clip={front ? clipId : undefined} />
             ))}
           </g>
           {[ll.x, ll.y, ll.y2].map((ag) => (ag ? <AxisG key={ag.which} ll={ll} ag={ag} graphId={graphId} selected={axisSelected(ag.which)} interactive={interactive} pd={pd} dbl={dbl} /> : null))}
@@ -482,7 +487,36 @@ function GridG({ ll, ag }: { ll: LayerLayout; ag: AxisGeom }) {
   );
 }
 
-const PlotG = memo(function PlotG({ ll, plot, graphId, selected, interactive, pd, dbl }: { ll: LayerLayout; plot: Plot; graphId: string; selected: boolean; interactive: boolean; pd: PdFn; dbl: DblFn }) {
+/** Does a plot draw marks per point (symbols, error bars, data labels) that stay whole at the frame edge? */
+function hasFrontMarks(ll: LayerLayout, p: Plot): boolean {
+  if (!p.visible) return false;
+  const d = ll.data.get(p.id);
+  const errs = p.errorBars.show && !!d && (!!d.yErr || !!d.xErr) && (p.type === "bar" || p.errorBars.style !== "band");
+  if (p.type === "bar") return !!p.labels?.show || errs;
+  if (["heatmap", "contour", "box", "histogram", "surface3d", "scatter3d"].includes(p.type)) return false;
+  return (p.showMarkers && p.marker.shape !== "none") || !!p.labels?.show || errs;
+}
+
+/** Where values ≤ 0 go on a log axis: the frame edge of the small values. Null on other axes. */
+export function logFloor(s: AxisScale): number | null {
+  return isLogScale(s.scale) ? s.map(Math.min(s.from, s.to)) : null;
+}
+
+/** Position of a value, with values ≤ 0 on a log axis put at the frame edge of the small values (bands, lower error ends). */
+function mapOrFloor(s: AxisScale, v: number): number | null {
+  const r = s.map(v);
+  return r === null && v <= 0 ? logFloor(s) : r;
+}
+
+/** Wrap what must stay inside the frame in the layer's clip, when the clip is not on the group of all plots. */
+function Clipped({ clip, children }: { clip?: string; children: ReactNode }) {
+  if (!clip) return <>{children}</>;
+  // no empty groups in the export
+  const kids = Children.toArray(children).filter((c) => c !== "");
+  return kids.length ? <g clipPath={`url(#${clip})`}>{kids}</g> : null;
+}
+
+const PlotG = memo(function PlotG({ ll, plot, graphId, selected, interactive, pd, dbl, clip }: { ll: LayerLayout; plot: Plot; graphId: string; selected: boolean; interactive: boolean; pd: PdFn; dbl: DblFn; clip?: string }) {
   renderStats.plot++;
   if (!plot.visible) return null;
   const s: Selection = { kind: "plot", graphId, layerId: ll.layer.id, plotId: plot.id };
@@ -500,10 +534,10 @@ const PlotG = memo(function PlotG({ ll, plot, graphId, selected, interactive, pd
     const f = ll.layer.frame;
     return (
       <g {...common}>
-        {plot.type === "heatmap" && <HeatmapG ll={ll} plot={plot} />}
-        {plot.type === "contour" && <ContourG ll={ll} plot={plot} />}
-        {plot.type === "bar" && <BarG ll={ll} plot={plot} interactive={interactive} />}
-        {plot.type === "box" && <BoxG ll={ll} plot={plot} />}
+        {plot.type === "heatmap" && <Clipped clip={clip}><HeatmapG ll={ll} plot={plot} /></Clipped>}
+        {plot.type === "contour" && <Clipped clip={clip}><ContourG ll={ll} plot={plot} /></Clipped>}
+        {plot.type === "bar" && <BarG ll={ll} plot={plot} interactive={interactive} clip={clip} />}
+        {plot.type === "box" && <Clipped clip={clip}><BoxG ll={ll} plot={plot} /></Clipped>}
         {interactive && (plot.type === "heatmap" || plot.type === "contour") && <rect className="hit" x={f.xMm} y={f.yMm} width={f.wMm} height={f.hMm} fill={HIT} />}
         {selected && <HaloRect ll={ll} />}
       </g>
@@ -512,7 +546,7 @@ const PlotG = memo(function PlotG({ ll, plot, graphId, selected, interactive, pd
   if (plot.type === "surface3d" || plot.type === "scatter3d") return null;
   if (plot.type === "histogram") {
     const bins = ll.bins.get(plot.id) ?? [];
-    const y0 = ys.map(isLogScale(ys.scale) ? Math.max(ys.from, Number.MIN_VALUE) : Math.max(0, Math.min(ys.from, ys.to))) ?? ll.layer.frame.yMm + ll.layer.frame.hMm;
+    const y0 = ys.map(isLogScale(ys.scale) ? Math.max(Math.min(ys.from, ys.to), Number.MIN_VALUE) : Math.max(0, Math.min(ys.from, ys.to))) ?? ll.layer.frame.yMm + ll.layer.frame.hMm;
     const lw = ptToMm(plot.line.widthPt);
     if (plot.histogram?.display === "cdf") {
       // cumulative distribution: up to the fraction reached at each distinct value, then level to the next one
@@ -526,26 +560,30 @@ const PlotG = memo(function PlotG({ ll, plot, graphId, selected, interactive, pd
       }
       return (
         <g {...common}>
-          {selected && d && <path className="halo" d={d} fill="none" stroke="#007aff" strokeOpacity={0.35} strokeWidth={lw + 1} strokeLinejoin="round" />}
-          <g className="cdf" strokeOpacity={plot.line.opacity != null && plot.line.opacity < 1 ? plot.line.opacity : undefined}>
-            <path d={d} fill="none" stroke={color} strokeWidth={lw} strokeDasharray={dashArray(plot.line, lw)} strokeLinejoin="round" />
-          </g>
+          <Clipped clip={clip}>
+            {selected && d && <path className="halo" d={d} fill="none" stroke="#007aff" strokeOpacity={0.35} strokeWidth={lw + 1} strokeLinejoin="round" />}
+            <g className="cdf" strokeOpacity={plot.line.opacity != null && plot.line.opacity < 1 ? plot.line.opacity : undefined}>
+              <path d={d} fill="none" stroke={color} strokeWidth={lw} strokeDasharray={dashArray(plot.line, lw)} strokeLinejoin="round" />
+            </g>
+          </Clipped>
           {interactive && d && <path className="hit" d={d} fill="none" stroke={HIT} strokeWidth={Math.max(lw + 1.2, 1.5)} style={{ pointerEvents: "stroke" }} />}
         </g>
       );
     }
     return (
       <g {...common}>
-        <g className="bars" fill={plot.histogram?.filled ? color : "none"} stroke={color} strokeWidth={lw}>
-          {bins.map((b, i) => {
-            const x0 = xs.map(b.x0);
-            const x1 = xs.map(b.x1);
-            const y1 = ys.map(b.value);
-            if (x0 === null || x1 === null || y1 === null) return null;
-            const top = Math.min(y0, y1);
-            return <rect key={i} x={fmtMm(Math.min(x0, x1))} y={fmtMm(top)} width={fmtMm(Math.abs(x1 - x0))} height={fmtMm(Math.abs(y1 - y0))} />;
-          })}
-        </g>
+        <Clipped clip={clip}>
+          <g className="bars" fill={plot.histogram?.filled ? color : "none"} stroke={color} strokeWidth={lw}>
+            {bins.map((b, i) => {
+              const x0 = xs.map(b.x0);
+              const x1 = xs.map(b.x1);
+              const y1 = ys.map(b.value);
+              if (x0 === null || x1 === null || y1 === null) return null;
+              const top = Math.min(y0, y1);
+              return <rect key={i} x={fmtMm(Math.min(x0, x1))} y={fmtMm(top)} width={fmtMm(Math.abs(x1 - x0))} height={fmtMm(Math.abs(y1 - y0))} />;
+            })}
+          </g>
+        </Clipped>
         {selected && <HaloRect ll={ll} />}
       </g>
     );
@@ -560,14 +598,18 @@ const PlotG = memo(function PlotG({ ll, plot, graphId, selected, interactive, pd
   });
 
   // points that carry a symbol, label or error bar: all of them, except an end interpolated by an animation frame
-  const spts = part ? pts.map((q, i) => ((part.head && i === 0) || (part.tail && i === pts.length - 1) ? null : q)) : pts;
+  const spts0 = part ? pts.map((q, i) => ((part.head && i === 0) || (part.tail && i === pts.length - 1) ? null : q)) : pts;
+  // drawn unclipped (see LayerG): only the points inside the axis ranges, whole even where they reach past the frame
+  const fr = ll.layer.frame;
+  const inFrame = (q: [number, number]) => q[0] >= fr.xMm - 1e-6 && q[0] <= fr.xMm + fr.wMm + 1e-6 && q[1] >= fr.yMm - 1e-6 && q[1] <= fr.yMm + fr.hMm + 1e-6;
+  const spts = clip ? spts0.map((q) => (q && inFrame(q) ? q : null)) : spts0;
 
   const lw = ptToMm(plot.line.widthPt);
   const path = plot.showLine ? linePath(pts, plot.line.connect ?? "straight", plot.line.smoothing ?? 1) : "";
   const r = markerRadiusMm(plot);
   const mstyle = markerStyle(plot);
   // drop lines and data labels
-  const dropLines = plot.dropLines && (plot.dropLines.toX || plot.dropLines.toY) ? buildDropLines(spts, plot.dropLines, ll, plot) : "";
+  const dropLines = plot.dropLines && (plot.dropLines.toX || plot.dropLines.toY) ? buildDropLines(spts0, plot.dropLines, ll, plot) : "";
   const labelNodes = plot.labels?.show ? dataLabelNodes(spts, d, plot, ll) : null;
 
   // error bars, or a shaded band between y − err and y + err
@@ -580,29 +622,35 @@ const PlotG = memo(function PlotG({ ll, plot, graphId, selected, interactive, pd
       const py = ys.map(d.y[i] + (d.yErr![i] > 0 ? d.yErr![i] : 0));
       return px === null || py === null ? null : [px, py];
     });
+    // on a log axis a lower edge at or below 0 runs along the bottom of the frame instead of breaking the band
     const lo: Pt[] = d.x.map((xv, i) => {
       const px = xs.map(xv);
-      const py = ys.map(d.y[i] - (d.yErr![i] > 0 ? d.yErr![i] : 0));
+      const py = isLogScale(ys.scale) && !(d.y[i] > 0) ? null : mapOrFloor(ys, d.y[i] - (d.yErr![i] > 0 ? d.yErr![i] : 0));
       return px === null || py === null ? null : [px, py];
     });
     errBand = areaPath(up, lo, plot.errorBars.bandConnect ?? "straight");
   }
   if (plot.errorBars.show && (d.yErr || d.xErr)) {
     const cap = plot.errorBars.capMm / 2;
+    // cut at the frame, caps only where the end lies inside it; a lower end ≤ 0 on a log axis runs to the frame edge
+    const yFloor = logFloor(ys);
+    const xFloor = logFloor(xs);
+    const [ya, yb] = [fr.yMm, fr.yMm + fr.hMm];
+    const [xa, xb] = [fr.xMm, fr.xMm + fr.wMm];
     for (let i = 0; i < d.x.length; i++) {
       const p = spts[i];
       if (!p) continue;
       if (d.yErr && d.yErr[i] > 0 && !asBand) {
         const lo = ys.map(d.y[i] - d.yErr[i]);
         const hi = ys.map(d.y[i] + d.yErr[i]);
-        if (hi !== null) errSegs.push(`M${fmtMm(p[0])} ${fmtMm(p[1])}V${fmtMm(hi)}M${fmtMm(p[0] - cap)} ${fmtMm(hi)}H${fmtMm(p[0] + cap)}`);
-        if (lo !== null) errSegs.push(`M${fmtMm(p[0])} ${fmtMm(p[1])}V${fmtMm(lo)}M${fmtMm(p[0] - cap)} ${fmtMm(lo)}H${fmtMm(p[0] + cap)}`);
+        if (hi !== null) errSegs.push(errorArm(true, p[0], p[1], hi, cap, ya, yb, null));
+        if (lo !== null || d.y[i] - d.yErr[i] <= 0) errSegs.push(errorArm(true, p[0], p[1], lo, cap, ya, yb, yFloor));
       }
       if (d.xErr && d.xErr[i] > 0) {
         const lo = xs.map(d.x[i] - d.xErr[i]);
         const hi = xs.map(d.x[i] + d.xErr[i]);
-        if (hi !== null) errSegs.push(`M${fmtMm(p[0])} ${fmtMm(p[1])}H${fmtMm(hi)}M${fmtMm(hi)} ${fmtMm(p[1] - cap)}V${fmtMm(p[1] + cap)}`);
-        if (lo !== null) errSegs.push(`M${fmtMm(p[0])} ${fmtMm(p[1])}H${fmtMm(lo)}M${fmtMm(lo)} ${fmtMm(p[1] - cap)}V${fmtMm(p[1] + cap)}`);
+        if (hi !== null) errSegs.push(errorArm(false, p[1], p[0], hi, cap, xa, xb, null));
+        if (lo !== null || d.x[i] - d.xErr[i] <= 0) errSegs.push(errorArm(false, p[1], p[0], lo, cap, xa, xb, xFloor));
       }
     }
   }
@@ -625,7 +673,7 @@ const PlotG = memo(function PlotG({ ll, plot, graphId, selected, interactive, pd
     });
     const lo: Pt[] = fx.map((xv, i) => {
       const px = xs.map(xv);
-      const py = ys.map(plot.fit!.predLower![i]);
+      const py = mapOrFloor(ys, plot.fit!.predLower![i]);
       return px === null || py === null ? null : [px, py];
     });
     predPath = areaPath(up, lo, "straight");
@@ -638,9 +686,10 @@ const PlotG = memo(function PlotG({ ll, plot, graphId, selected, interactive, pd
       const py = ys.map(plot.fit!.bandUpper![i]);
       return px === null || py === null ? null : [px, py];
     });
+    // a lower edge at or below 0 on a log axis follows the bottom of the frame, so the band closes along it
     const lo: ([number, number] | null)[] = fx.map((xv, i) => {
       const px = xs.map(xv);
-      const py = ys.map(plot.fit!.bandLower![i]);
+      const py = mapOrFloor(ys, plot.fit!.bandLower![i]);
       return px === null || py === null ? null : [px, py];
     });
     const upPts = up.filter((p): p is [number, number] => !!p);
@@ -661,44 +710,48 @@ const PlotG = memo(function PlotG({ ll, plot, graphId, selected, interactive, pd
           </mask>
         </defs>
       )}
-      {predPath && (
-        <g className="prediction-band">
-          <path d={predPath} fill={color} fillOpacity={0.07} stroke={color} strokeOpacity={0.35} strokeWidth={ptToMm(0.5)} strokeDasharray="1.2 0.8" />
-        </g>
-      )}
-      {bandPath && (
-        <g className="confidence-band">
-          <path d={bandPath} fill={color} fillOpacity={0.15} stroke="none" />
-        </g>
-      )}
-      {errBand && (
-        <g className="error-band">
-          <path d={errBand} fill={plot.errorBars.bandColor ?? color} fillOpacity={plot.errorBars.bandOpacity ?? 0.2} stroke={plot.errorBars.bandOutline ? (plot.errorBars.bandColor ?? color) : "none"} strokeWidth={plot.errorBars.bandOutline ? ptToMm(plot.errorBars.widthPt) : undefined} strokeLinejoin="round" />
-        </g>
-      )}
-      {selected && path && <path className="halo" d={path} fill="none" stroke="#007aff" strokeOpacity={0.35} strokeWidth={lw + 1} strokeLinejoin="round" />}
+      <Clipped clip={clip}>
+        {predPath && (
+          <g className="prediction-band">
+            <path d={predPath} fill={color} fillOpacity={0.07} stroke={color} strokeOpacity={0.35} strokeWidth={ptToMm(0.5)} strokeDasharray="1.2 0.8" />
+          </g>
+        )}
+        {bandPath && (
+          <g className="confidence-band">
+            <path d={bandPath} fill={color} fillOpacity={0.15} stroke="none" />
+          </g>
+        )}
+        {errBand && (
+          <g className="error-band">
+            <path d={errBand} fill={plot.errorBars.bandColor ?? color} fillOpacity={plot.errorBars.bandOpacity ?? 0.2} stroke={plot.errorBars.bandOutline ? (plot.errorBars.bandColor ?? color) : "none"} strokeWidth={plot.errorBars.bandOutline ? ptToMm(plot.errorBars.widthPt) : undefined} strokeLinejoin="round" />
+          </g>
+        )}
+        {selected && path && <path className="halo" d={path} fill="none" stroke="#007aff" strokeOpacity={0.35} strokeWidth={lw + 1} strokeLinejoin="round" />}
+      </Clipped>
       {errSegs.length > 0 && (
         <g className="error-bars" stroke={color} strokeWidth={ptToMm(plot.errorBars.widthPt)} fill="none">
           <path d={errSegs.join("")} />
         </g>
       )}
-      {path && !fadePieces && (
-        <g className="line" strokeOpacity={plot.line.opacity != null && plot.line.opacity < 1 ? plot.line.opacity : undefined}>
-          <path d={path} fill="none" stroke={color} strokeWidth={lw} strokeDasharray={dashArray(plot.line, lw)} strokeLinejoin="round" strokeLinecap="round" />
-        </g>
-      )}
-      {path && fadePieces && (
-        <g className="line" fill="none" stroke={color} strokeWidth={lw} strokeLinejoin="round">
-          {fadePieces.map((c) => (
-            <path key={c.a} d={linePath(pts.slice(c.a, c.b + 1), plot.line.connect ?? "straight", plot.line.smoothing ?? 1)} strokeOpacity={c.opacity * (plot.line.opacity ?? 1)} />
-          ))}
-        </g>
-      )}
-      {dropLines && (
-        <g className="drop-lines">
-          <path d={dropLines} fill="none" stroke={color} strokeWidth={ptToMm(0.5)} strokeOpacity={0.6} />
-        </g>
-      )}
+      <Clipped clip={clip}>
+        {path && !fadePieces && (
+          <g className="line" strokeOpacity={plot.line.opacity != null && plot.line.opacity < 1 ? plot.line.opacity : undefined}>
+            <path d={path} fill="none" stroke={color} strokeWidth={lw} strokeDasharray={dashArray(plot.line, lw)} strokeLinejoin="round" strokeLinecap="round" />
+          </g>
+        )}
+        {path && fadePieces && (
+          <g className="line" fill="none" stroke={color} strokeWidth={lw} strokeLinejoin="round">
+            {fadePieces.map((c) => (
+              <path key={c.a} d={linePath(pts.slice(c.a, c.b + 1), plot.line.connect ?? "straight", plot.line.smoothing ?? 1)} strokeOpacity={c.opacity * (plot.line.opacity ?? 1)} />
+            ))}
+          </g>
+        )}
+        {dropLines && (
+          <g className="drop-lines">
+            <path d={dropLines} fill="none" stroke={color} strokeWidth={ptToMm(0.5)} strokeOpacity={0.6} />
+          </g>
+        )}
+      </Clipped>
       {markersPath && (
         <g className="markers" fill={mstyle.fill} stroke={mstyle.stroke} strokeWidth={mstyle.strokeWidth} opacity={plot.marker.opacity != null && plot.marker.opacity < 1 ? plot.marker.opacity : undefined}>
           {selected && <path className="halo" d={markersPath} fill="none" stroke="#007aff" strokeOpacity={0.35} strokeWidth={0.8} />}
@@ -1028,7 +1081,8 @@ function dataLabelNodes(pts: Pt[], d: { x: number[]; y: number[]; labels?: (stri
   const nodes: React.ReactNode[] = [];
   pts.forEach((p, i) => {
     if (!p) return;
-    const text = opt.source === "y" ? fmt(d.y[i]) : opt.source === "x" ? fmt(d.x[i]) : opt.source === "xy" ? `${fmt(d.x[i])}, ${fmt(d.y[i])}` : String(d.labels?.[i] ?? "");
+    // text from a label column is data: drawn as typed, never read as markup
+    const text = opt.source === "y" ? fmt(d.y[i]) : opt.source === "x" ? fmt(d.x[i]) : opt.source === "xy" ? `${fmt(d.x[i])}, ${fmt(d.y[i])}` : escapeMarkup(String(d.labels?.[i] ?? ""));
     if (!text) return;
     const off = opt.offsetMm;
     const pos = opt.position;

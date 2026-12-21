@@ -2,7 +2,7 @@
 import { useStore } from "../model/store";
 import { useDialogs } from "./dialogs";
 import { isTauri } from "../io/platform";
-import { saveProject } from "../io/project";
+import { saveProjectResult } from "../io/project";
 import { closeThisWindow, isProjectWindow, requestQuitAll } from "./windows";
 
 let installed = false;
@@ -35,8 +35,10 @@ export async function resolveClosePrompt(action: "save" | "discard" | "cancel"):
   useDialogs.getState().setClosePrompt(null);
   if (!prompt || action === "cancel") return;
   if (action === "save") {
-    const ok = await saveProject(false);
-    if (!ok) return; // the save dialog was canceled: stay open
+    const res = await saveProjectResult(false);
+    // a failed save was shown to the user: ask again, so the changes are not lost by closing anyway
+    if (res === "failed") useDialogs.getState().setClosePrompt(prompt);
+    if (res !== "saved") return; // canceled or failed: the window stays open
   }
   // saved or deliberately discarded: nothing to recover next time. Quitting closes window by window; the
   // app exits with the last one.

@@ -202,9 +202,15 @@ interface FieldEdit<T> {
   commit: (v: T) => void;
   end: () => boolean | void;
   cancelled?: boolean;
+  /** something was typed during the edit */
+  typed?: boolean;
 }
 
-/** Text input that applies every keystroke and keeps local state while typing; the whole edit is one undo step. */
+/**
+ * Text input that applies every keystroke and keeps local state while typing; the whole edit is one undo step.
+ * While the field has the focus it keeps the text as typed, even when the stored value is a parsed form of it (a list
+ * of numbers, say), so typing is never rewritten under the cursor; on blur, Enter or Escape it shows what is stored.
+ */
 export function TextField({
   value,
   onCommit,
@@ -224,7 +230,12 @@ export function TextField({
 }) {
   const [v, setV] = useState(value);
   const edit = useRef<FieldEdit<string> | null>(null);
-  useEffect(() => setV(value), [value]);
+  const focused = useRef(false);
+  // bumped when an edit ends, so the field then shows the stored value even if it did not change
+  const [sync, setSync] = useState(0);
+  useEffect(() => {
+    if (!focused.current) setV(value);
+  }, [value, sync]);
   const begin = (): FieldEdit<string> => {
     if (edit.current) return edit.current;
     const e: FieldEdit<string> = {
@@ -245,7 +256,9 @@ export function TextField({
     e.commit(next);
   };
   const commit = () => {
+    focused.current = false;
     if (edit.current) endEdit(edit.current.end);
+    setSync((n) => n + 1);
   };
   const cancel = () => {
     const e = edit.current;
@@ -256,7 +269,10 @@ export function TextField({
   };
   // the field goes away while it is being edited (another object was selected): the edit ends with it
   useEffect(() => () => void (edit.current && endEdit(edit.current.end)), []);
-  const onFocus = () => void begin();
+  const onFocus = () => {
+    focused.current = true;
+    begin();
+  };
   if (multiline)
     return (
       <textarea
@@ -304,44 +320,67 @@ export function TextField({
   );
 }
 
-export function NumberField({
-  value,
-  onCommit,
-  step,
-  min,
-  max,
-  style,
-  disabled,
-  placeholder,
-}: {
+type NumberFieldProps = {
   value: number | null;
-  onCommit: (v: number) => void;
   step?: number;
   min?: number;
   max?: number;
   style?: React.CSSProperties;
   disabled?: boolean;
   placeholder?: string;
-}) {
+} & (
+  | { allowEmpty?: false; onCommit: (v: number) => void }
+  /** "Empty = automatic": clearing the field commits null (when the edit ends, so the figure does not flicker while retyping). */
+  | { allowEmpty: true; onCommit: (v: number | null) => void }
+);
+
+/**
+ * What a number field's text means: a number, empty, or not a number at all. Text the browser could not read as a
+ * number (`badInput`, e.g. "1e") counts as not a number even though the input then reports an empty value.
+ */
+export function readNumberText(text: string, badInput = false): { kind: "number"; n: number } | { kind: "empty" } | { kind: "invalid" } {
+  if (badInput) return { kind: "invalid" };
+  if (text.trim() === "") return { kind: "empty" };
+  const n = Number(text);
+  return Number.isFinite(n) ? { kind: "number", n } : { kind: "invalid" };
+}
+
+/**
+ * Number input that applies every keystroke (history paused; the whole edit is one undo step). When the edit ends it
+ * shows what is stored, so a value the owner clamped or refused (a tick count of 1, an opacity of 150 %) never stays
+ * on screen as if it had been applied.
+ */
+export function NumberField(props: NumberFieldProps) {
+  const { value, step, min, max, style, disabled, placeholder } = props;
+  const allowEmpty = !!props.allowEmpty;
+  const onCommit = props.onCommit as (v: number | null) => void;
   const fmt = (n: number | null) => (n === null || n === undefined ? "" : String(Number(n.toPrecision(8))));
   const [v, setV] = useState(fmt(value));
   const text = useRef(v);
   text.current = v;
+  const bad = useRef(false);
   const edit = useRef<FieldEdit<number | null> | null>(null);
   const focused = useRef(false);
+  // bumped when an edit ends, so the field then shows the stored value even if it did not change
+  const [sync, setSync] = useState(0);
   useEffect(() => {
     if (!focused.current) setV(fmt(value));
-  }, [value]);
+  }, [value, sync]); // eslint-disable-line react-hooks/exhaustive-deps
   const begin = (): FieldEdit<number | null> => {
     if (edit.current) return edit.current;
     const e: FieldEdit<number | null> = {
       start: value,
-      commit: (n) => n !== null && onCommit(n),
+      commit: (n) => (n !== null || allowEmpty) && onCommit(n),
       end: () => {
         edit.current = null;
-        const n = Number(text.current);
+        const r = readNumberText(text.current, bad.current);
+        if (!e.cancelled && r.kind === "empty" && allowEmpty) {
+          // an emptied "automatic" field: applied now, as the last step of the edit
+          if (e.typed) e.commit(null);
+          return;
+        }
         // Escape, or text that is no number: the edit is thrown away
-        if (e.cancelled || text.current.trim() === "" || !Number.isFinite(n)) {
+        if (e.cancelled || r.kind !== "number") {
           setV(fmt(e.start));
           return false;
         }
@@ -355,17 +394,20 @@ export function NumberField({
     focused.current = true;
     begin();
   };
-  const live = (next: string) => {
+  const live = (next: string, badInput: boolean) => {
     const e = begin();
+    e.typed = true;
     text.current = next;
+    bad.current = badInput;
     setV(next);
-    const n = Number(next);
-    if (next.trim() !== "" && Number.isFinite(n) && n !== value) e.commit(n);
+    const r = readNumberText(next, badInput);
+    if (r.kind === "number" && r.n !== value) e.commit(r.n);
   };
   const commit = () => {
     focused.current = false;
     if (edit.current) endEdit(edit.current.end);
-    else setV(fmt(value));
+    // show what is stored now: the owner may have clamped, rounded or refused the value
+    setSync((n) => n + 1);
   };
   // the field goes away while it is being edited (another object was selected): the edit ends with it
   useEffect(() => () => void (edit.current && endEdit(edit.current.end)), []);
@@ -381,7 +423,7 @@ export function NumberField({
       disabled={disabled}
       placeholder={placeholder}
       onFocus={onFocus}
-      onChange={(e) => live(e.target.value)}
+      onChange={(e) => live(e.target.value, !!e.target.validity?.badInput)}
       onBlur={commit}
       onKeyDown={(e) => {
         if (e.key === "Enter") {
@@ -442,10 +484,104 @@ export function Segmented<T extends string>({ value, options, onChange, style }:
   );
 }
 
+/**
+ * A continuous edit of one control: a slider drag, or a visit to the color panel. Every step is applied with history
+ * paused (`beginEdit`) and the whole becomes one undo step when `finish` runs, or when the app moves on (another
+ * selection, a drag, undo: see `endEdit` in the store). Without this, each notch of a slider was its own undo step and
+ * one long drag could push the whole history out.
+ */
+function useLiveEdit(): { apply: (fn: () => void) => void; finish: () => void } {
+  const open = useRef<(() => void) | null>(null);
+  const api = useRef<{ apply: (fn: () => void) => void; finish: () => void } | null>(null);
+  if (!api.current) {
+    api.current = {
+      apply: (fn) => {
+        if (!open.current) {
+          const end = () => {
+            if (open.current === end) open.current = null;
+          };
+          open.current = end;
+          beginEdit(end);
+        }
+        fn();
+      },
+      finish: () => {
+        if (open.current) endEdit(open.current);
+      },
+    };
+  }
+  // the control goes away during the edit: the edit ends with it
+  useEffect(() => () => api.current!.finish(), []);
+  return api.current;
+}
+
+/**
+ * `<input type="range">` whose drag (pointer down to up, or one arrow-key press) is one undo step. Use it for every
+ * slider that writes the store.
+ */
+export function RangeInput({ value, onChange, min, max, step, style, disabled, title }: { value: number; onChange: (v: number) => void; min: number; max: number; step: number; style?: React.CSSProperties; disabled?: boolean; title?: string }) {
+  const { apply, finish } = useLiveEdit();
+  const ref = useRef<HTMLInputElement>(null);
+  // the native "change" event comes when the thumb is let go (React's onChange fires on every move)
+  useEffect(() => {
+    const el = ref.current;
+    el?.addEventListener("change", finish);
+    return () => el?.removeEventListener("change", finish);
+  }, [finish]);
+  return (
+    <input
+      ref={ref}
+      type="range"
+      min={min}
+      max={max}
+      step={step}
+      value={value}
+      style={style}
+      disabled={disabled}
+      title={title}
+      onChange={(e) => {
+        const v = Number(e.target.value);
+        apply(() => onChange(v));
+      }}
+      onPointerUp={finish}
+      onBlur={finish}
+    />
+  );
+}
+
+/**
+ * `<input type="color">` whose whole visit to the color panel is one undo step: the colors picked on the way are
+ * applied live and recorded once, when the panel closes ("change") or the swatch loses the focus.
+ */
+export function ColorInput({ value, onChange, className = "input", style, title }: { value: string; onChange: (v: string) => void; className?: string; style?: React.CSSProperties; title?: string }) {
+  const { apply, finish } = useLiveEdit();
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    el?.addEventListener("change", finish);
+    return () => el?.removeEventListener("change", finish);
+  }, [finish]);
+  return (
+    <input
+      ref={ref}
+      className={className}
+      type="color"
+      value={toHex(value)}
+      style={style}
+      title={title}
+      onChange={(e) => {
+        const v = e.target.value;
+        apply(() => onChange(v));
+      }}
+      onBlur={finish}
+    />
+  );
+}
+
 export function ColorField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   return (
     <>
-      <input className="input" type="color" value={toHex(value)} onChange={(e) => onChange(e.target.value)} />
+      <ColorInput value={value} onChange={onChange} />
       <TextField value={value} onCommit={onChange} mono style={{ flex: 1 }} />
     </>
   );
@@ -497,7 +633,7 @@ export function OpacityField({ value, onChange }: { value: number; onChange: (v:
   const pct = Math.round(Math.min(1, Math.max(0, value)) * 100);
   return (
     <>
-      <input type="range" min={0} max={100} step={5} value={pct} onChange={(e) => onChange(Number(e.target.value) / 100)} style={{ flex: 1, minWidth: 30 }} />
+      <RangeInput min={0} max={100} step={5} value={pct} onChange={(v) => onChange(v / 100)} style={{ flex: 1, minWidth: 30 }} />
       <NumberField value={pct} step={5} min={0} max={100} onCommit={(v) => onChange(Math.min(100, Math.max(0, v)) / 100)} style={{ width: 52 }} />
       <span className="hint">%</span>
     </>

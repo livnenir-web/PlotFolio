@@ -1,7 +1,9 @@
 import type { Axis, Graph, Layer, Legend, Plot, Project, RevealEffect, Shape, TextStyle } from "../model/types";
 import { buildScale, type AxisScale } from "./scales";
-import { DEFAULT_HISTOGRAM, extent, getPlotData, getScatter3dData, histogramBins, type Bin, type XYData } from "./data";
-import { formatTick, isLogScale } from "./ticks";
+import { DEFAULT_HISTOGRAM, extent, getPlotData, getScatter3dData, histogramBins, pointOfRow, type Bin, type XYData } from "./data";
+import { decimalsForStep, formatTickLabels, isLogScale, niceStep, valueDecimals, type TickToFormat } from "./ticks";
+import { escapeMarkup } from "../model/markupEscape";
+import { isExcludedPlot } from "../model/exclude";
 import { fontGeneration, lineHeightMm, measureTextMm, onFontsChanged, ptToMm } from "./units";
 import { markupToPlain, measureMarkupMm } from "./textMarkup";
 import { getMatrixData, type MatrixData } from "./matrix";
@@ -138,6 +140,8 @@ export interface LayerLayout {
   /** the project's plot color cycle (bars colored per category use it) */
   palette: string[];
   legend: LegendGeom;
+  /** the gray "(excluded)" plots of this layer, kept out of the legend (animation frames rebuild the legend with it) */
+  excluded: ReadonlySet<string>;
   colorScale?: ColorScaleGeom;
   is3d: boolean;
   projector?: Projector;
@@ -222,6 +226,11 @@ export function plotAxisExtent(layer: Layer, which: "x" | "y" | "y2" | "z", ctx:
   return [lo, hi];
 }
 
+/** The axis that carries the values of a bar or box plot: x for horizontal bars, else the plot's own y axis. */
+export function valueAxisOf(p: Plot, horizontalBars: boolean): "x" | "y" | "y2" {
+  return horizontalBars ? "x" : p.yAxis === "y2" ? "y2" : "y";
+}
+
 function dataAxisExtent(layer: Layer, which: "x" | "y" | "y2" | "z", ctx: ExtentCtx, positiveOnly: boolean): [number, number] | null {
   let lo = Infinity;
   let hi = -Infinity;
@@ -229,29 +238,40 @@ function dataAxisExtent(layer: Layer, which: "x" | "y" | "y2" | "z", ctx: Extent
     if (Number.isFinite(a)) lo = Math.min(lo, a);
     if (Number.isFinite(b)) hi = Math.max(hi, b);
   };
-  // value axis for bars: the axis that is not categorical
-  const barValueAxis = ctx.horizontalBars ? "x" : "y";
-  if (ctx.barPlots.length && which === barValueAxis) {
-    push(0, 0);
+  // on a log axis only positive values count, and bars and histograms start at the bottom of the frame instead of 0
+  const pushPos = (a: number, b: number, v: number) => {
+    if (!positiveOnly) push(a, b);
+    else if (v > 0) push(a > 0 ? a : v, b);
+  };
+  // value axis for bars: the axis that is not categorical, the plot's own y axis for upright bars
+  const bars = ctx.barPlots.filter((p) => valueAxisOf(p, ctx.horizontalBars) === which);
+  if (bars.length) {
+    if (!positiveOnly) push(0, 0);
     const stacked = ctx.barPlots[0].bar?.stacked;
-    const n = Math.max(...ctx.barPlots.map((p) => ctx.data.get(p.id)?.y.length ?? 0));
+    // by sheet row (the category), so that an empty cell does not shift the bars after it
+    const series = bars.map((p) => {
+      const d = ctx.data.get(p.id);
+      return { p, d, at: d ? pointOfRow(d) : [] };
+    });
+    const n = Math.max(0, ...series.map((s) => s.at.length));
     for (let i = 0; i < n; i++) {
       let pos = 0;
       let neg = 0;
-      for (const p of ctx.barPlots) {
-        const d = ctx.data.get(p.id);
-        const v = d?.y[i];
-        if (v === undefined || !Number.isFinite(v)) continue;
-        const e = p.errorBars.show && d?.yErr ? (d.yErr[i] ?? 0) : 0;
+      for (const { p, d, at } of series) {
+        const k = at[i];
+        if (k === undefined || k < 0 || !d) continue;
+        const v = d.y[k];
+        if (!Number.isFinite(v)) continue;
+        const e = p.errorBars.show && d.yErr ? (d.yErr[k] ?? 0) : 0;
         if (stacked) {
           if (v >= 0) {
             pos += v;
-            push(pos, pos + e);
+            pushPos(pos, pos + e, pos);
           } else {
             neg += v;
-            push(neg - e, neg);
+            pushPos(neg - e, neg, neg);
           }
-        } else push(v - e, v + e);
+        } else pushPos(v - e, v + e, v);
       }
     }
   }
@@ -260,9 +280,12 @@ function dataAxisExtent(layer: Layer, which: "x" | "y" | "y2" | "z", ctx: Extent
     if ((which === "y" || which === "y2") && p.yAxis !== which && !layer.view3d) continue;
     if (p.type === "bar") continue; // handled above (categories for the other axis)
     if (p.type === "box") {
-      if (which === (ctx.horizontalBars ? "x" : "y")) {
+      if (which === valueAxisOf(p, ctx.horizontalBars)) {
         const st = ctx.boxes.get(p.id);
-        if (st) push(Math.min(st.whiskerLo, ...st.outliers), Math.max(st.whiskerHi, ...st.outliers));
+        if (st) {
+          const vals = [st.whiskerLo, st.whiskerHi, ...st.outliers].filter((v) => !positiveOnly || v > 0);
+          if (vals.length) push(Math.min(...vals), Math.max(...vals));
+        }
       }
       continue;
     }
@@ -270,7 +293,11 @@ function dataAxisExtent(layer: Layer, which: "x" | "y" | "y2" | "z", ctx: Extent
       const b = ctx.bins.get(p.id) ?? [];
       if (!b.length) continue;
       if (which === "x") push(b[0].x0, b[b.length - 1].x1);
-      else push(0, Math.max(...b.map((x) => x.value)));
+      else if (!positiveOnly) push(0, Math.max(...b.map((x) => x.value)));
+      else {
+        const vals = b.map((x) => x.value).filter((v) => v > 0);
+        if (vals.length) push(Math.min(...vals), Math.max(...vals));
+      }
       continue;
     }
     if (p.type === "heatmap" || p.type === "contour" || p.type === "surface3d") {
@@ -313,16 +340,37 @@ function dataAxisExtent(layer: Layer, which: "x" | "y" | "y2" | "z", ctx: Extent
   return lo <= hi ? [lo, hi] : null;
 }
 
+/** The category drawn at value v of a category axis (category k sits at k = 1, 2, …), or null between categories. */
+function categoryAt(categories: string[], v: number): string | null {
+  return Number.isInteger(v) && v >= 1 && v <= categories.length ? categories[v - 1] : null;
+}
+
 function tickLabelTexts(scale: AxisScale, axis: Axis): TickLabel[] {
   if (!axis.showTickLabels) return [];
   const pre = axis.labelPrefix ?? "";
   const suf = axis.labelSuffix ?? "";
+  // custom ticks without a label of their own are printed with the decimals they need (2.5, 3.1416 among 0, 2, 4 …);
+  // when they replace the regular ticks, all of them with the same decimals
+  const custom = scale.customValues;
+  const replaceDecimals = custom && scale.customReplace ? Math.max(0, ...[...custom].map(valueDecimals)) : null;
+  const toFormat: TickToFormat[] = [];
+  const at: number[] = [];
+  scale.major.forEach((v, i) => {
+    if (scale.customLabels?.get(v) != null || (scale.categories && categoryAt(scale.categories, v) != null)) return;
+    const info = scale.tickInfo(v);
+    const t: TickToFormat = { value: v, scale: info.scale, step: info.step };
+    if (custom?.has(v) && !isLogScale(info.scale)) t.decimals = replaceDecimals ?? Math.max(decimalsForStep(info.step), valueDecimals(v));
+    else if (custom?.has(v)) t.decimals = replaceDecimals ?? undefined;
+    at[i] = toFormat.length;
+    toFormat.push(t);
+  });
+  // the notation (plain or powers of ten) is chosen once for the whole axis
+  const texts = formatTickLabels(toFormat, axis);
   const labels = scale.major
     .map((v, i) => {
-      const info = scale.tickInfo(v);
       const own = scale.customLabels?.get(v);
       if (own != null) return { value: v, r: scale.map(v), text: own }; // an explicit label is used as typed, without prefix/suffix
-      const core = scale.categories ? (scale.categories[i] ?? "") : formatTick(v, { ...axis, scale: info.scale }, info.step);
+      const core = (scale.categories ? categoryAt(scale.categories, v) : null) ?? texts[at[i]] ?? "";
       return { value: v, r: scale.map(v), text: pre || suf ? `${pre}${core}${suf}` : core };
     })
     .filter((t): t is TickLabel => t.r !== null);
@@ -342,6 +390,15 @@ function tickLabelTexts(scale: AxisScale, axis: Axis): TickLabel[] {
   return labels;
 }
 
+/**
+ * The tick labels of an axis as drawn: none when tick labels are off, explicit labels of custom ticks as typed, the
+ * others formatted with prefix and suffix, and only every n-th one when the user asks for that (also for 3D axes).
+ */
+export function axisTickLabels(scale: AxisScale, axis: Axis): TickLabel[] {
+  const labels = tickLabelTexts(scale, axis);
+  return axis.labelEvery && axis.labelEvery > 1 ? labels.filter((_, i) => i % axis.labelEvery! === 0) : labels;
+}
+
 /** Size of a (possibly rotated) label block across the axis and along it. */
 function rotatedExtent(wMm: number, hMm: number, deg: number): { across: number; along: number } {
   const a = (Math.abs(deg) * Math.PI) / 180;
@@ -354,8 +411,7 @@ export function axisGeom(which: "x" | "y" | "y2", layer: Layer, scale: AxisScale
   const tickOut = axis.tickDir === "out" ? axis.majorTickMm : 0;
   const tickIn = axis.tickDir === "in" ? axis.majorTickMm : 0;
   const minorLen = axis.tickDir === "none" ? 0 : axis.minorTickMm;
-  let labels = tickLabelTexts(scale, axis);
-  if (axis.labelEvery && axis.labelEvery > 1) labels = labels.filter((_, i) => i % axis.labelEvery! === 0);
+  const labels = axisTickLabels(scale, axis);
   const labelGap = axis.labelGapMm ?? 0.8;
   const lh = lineHeightMm(axis.tickLabelStyle);
   // Every tick has its label, also where labels run into each other: what to do about that (fewer ticks, every
@@ -494,7 +550,8 @@ export function tickLabelBox(ag: AxisGeom, t: TickLabel): BBox {
 
 /** Do two tick values name the same tick? (A label moved by hand is remembered by the value of its tick.) */
 export function sameTick(a: number, b: number): boolean {
-  return Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
+  // relative to the values themselves, so ticks of 10⁻¹⁰ are told apart
+  return a === b || Math.abs(a - b) <= 1e-9 * Math.max(Math.abs(a), Math.abs(b));
 }
 
 /** A box `length` long centered at `center` along an axis, reaching from `a` to `b` across it. */
@@ -525,8 +582,9 @@ function movedAxisBBox(edge: BBox, labelBox: BBox | null, titleBox: BBox | null,
 }
 
 /**
- * The tick step of a color scale: `step`, or the next round step (1, 2, 5 × a power of ten) at which neighboring
- * labels of height `labelMm` are clear of each other on a bar drawn at `mmPerUnit`.
+ * The next round step (1, 2, 5 × a power of ten) from `step` at which neighboring labels of height `labelMm` are
+ * clear of each other on a bar drawn at `mmPerUnit`. No longer used by the layout, which never thins labels out
+ * (the color scale takes `colorScaleAutoStep`); kept for callers outside it.
  */
 export function colorScaleStep(step: number, mmPerUnit: number, labelMm: number): number {
   if (!(step > 0) || !(mmPerUnit > 0)) return step;
@@ -539,9 +597,55 @@ export function colorScaleStep(step: number, mmPerUnit: number, labelMm: number)
   return s;
 }
 
-export function legendGeom(layer: Layer, legend: Legend, style: TextStyle): LegendGeom {
+/**
+ * The automatic tick step of a color scale `lengthMm` long: about one labelled tick per 8 mm (at most five, as on an
+ * axis), and a finer step when fewer than two ticks would fall on the bar. Labels are never thinned out.
+ */
+export function colorScaleAutoStep(min: number, max: number, lengthMm: number): number {
+  const span = Math.abs(max - min);
+  if (!(span > 0) || !Number.isFinite(span)) return 1;
+  const target = Math.min(5, Math.max(2, lengthMm / 8));
+  let step = niceStep(span, target);
+  const lo = Math.min(min, max);
+  const hi = Math.max(min, max);
+  const count = (s: number) => Math.floor(hi / s + 1e-9) - Math.ceil(lo / s - 1e-9) + 1;
+  for (let i = 0; i < 8 && count(step) < 2; i++) {
+    const p = Math.pow(10, Math.floor(Math.log10(step) + 1e-9));
+    const m = Math.round(step / p);
+    step = Number(((m >= 10 ? 5 : m >= 5 ? 2 : m >= 2 ? 1 : 0.5) * p).toPrecision(12));
+  }
+  return step;
+}
+
+/**
+ * Decimals for the labels of color band boundaries: the fewest that print every boundary exactly, at most three
+ * significant digits of the band width (0.137, 1.89, 3.65 …; 0, 2, 4 for round boundaries). On a log scale each
+ * boundary gets three significant digits of its own.
+ */
+export function bandDecimals(bounds: number[], step: number, log: boolean): number[] {
+  const exact = (v: number, d: number) => {
+    const s = v * Math.pow(10, d);
+    return Math.abs(s - Math.round(s)) <= 1e-6 * Math.max(1, Math.abs(s));
+  };
+  const capOf = (x: number) => Math.max(0, Math.min(10, 2 - Math.floor(Math.log10(Math.abs(x)) + 1e-9)));
+  if (log) return bounds.map((v) => {
+    const cap = v > 0 ? capOf(v) : 0;
+    for (let d = 0; d < cap; d++) if (exact(v, d)) return d;
+    return cap;
+  });
+  const cap = step > 0 ? capOf(step) : 0;
+  let d = 0;
+  while (d < cap && !bounds.every((v) => exact(v, d))) d++;
+  return bounds.map(() => d);
+}
+
+/**
+ * The legend of a layer. `excluded` names the plots that show excluded points: they never have an entry, also when
+ * the legend lists every visible plot ("Show active plots").
+ */
+export function legendGeom(layer: Layer, legend: Legend, style: TextStyle, excluded?: ReadonlySet<string>): LegendGeom {
   const f = layer.frame;
-  const plots = legendOrder(layer.plots).filter((p) => p.visible && (legend.showActive || p.showInLegend !== false) && !["heatmap", "contour", "surface3d", "box"].includes(p.type));
+  const plots = legendOrder(layer.plots).filter((p) => p.visible && (legend.showActive ? !excluded?.has(p.id) : p.showInLegend !== false) && !["heatmap", "contour", "surface3d", "box"].includes(p.type));
   const rowH = lineHeightMm(style) * 1.05;
   const pad = legend.paddingMm ?? 1;
   const columns = Math.max(1, Math.min(plots.length || 1, Math.round(legend.columns ?? 1)));
@@ -571,12 +675,21 @@ export function textItemBBox(text: { text: string; xMm: number; yMm: number; sty
   const h = lineHeightMm(text.style) * m.lines;
   const w = m.width;
   const x0 = text.anchor === "start" ? text.xMm : text.anchor === "middle" ? text.xMm - w / 2 : text.xMm - w;
-  if (text.rotation % 180 !== 0) {
-    const cx = text.xMm;
-    const cy = text.yMm;
-    return { x0: cx - h, y0: cy - w, x1: cx + h, y1: cy + w };
+  const box = { x0, y0: text.yMm - h * 0.8, x1: x0 + w, y1: text.yMm + h * 0.25 };
+  if (text.rotation % 360 === 0) return box;
+  // the text turns about its anchor point (as MarkupText draws it): the box around the turned rectangle
+  const a = (text.rotation * Math.PI) / 180;
+  const cos = Math.cos(a);
+  const sin = Math.sin(a);
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (const [px, py] of [[box.x0, box.y0], [box.x1, box.y0], [box.x1, box.y1], [box.x0, box.y1]]) {
+    const dx = px - text.xMm;
+    const dy = py - text.yMm;
+    xs.push(text.xMm + dx * cos - dy * sin);
+    ys.push(text.yMm + dx * sin + dy * cos);
   }
-  return { x0, y0: text.yMm - h * 0.8, x1: x0 + w, y1: text.yMm + h * 0.25 };
+  return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
 }
 
 export function unionBBox(boxes: BBox[]): BBox {
@@ -635,6 +748,11 @@ function computeBoxStats(values: number[], whisker: "iqr" | "minmax" | "sd"): Bo
   return { q1, median, q3, whiskerLo, whiskerHi, mean, outliers, values: v };
 }
 
+/** The plots of a layer that show excluded points (kept out of the legend). */
+export function excludedPlotIds(project: Project, layer: Layer): Set<string> {
+  return new Set(layer.plots.filter((p) => isExcludedPlot(project, p)).map((p) => p.id));
+}
+
 function categoryLabels(project: Project, barPlots: Plot[], boxPlots: Plot[]): string[] | undefined {
   if (boxPlots.length && !barPlots.length) return boxPlots.map((p) => p.name);
   if (!barPlots.length) return undefined;
@@ -645,17 +763,18 @@ function categoryLabels(project: Project, barPlots: Plot[], boxPlots: Plot[]): s
     return sh?.columns.find((c) => c.id === p.source.yColId)?.values.length ?? 0;
   }));
   const xc = sheet?.columns.find((c) => c.id === first.source.xColId);
+  // the names come from data: drawn as typed, never read as markup (peak_height keeps its underscore)
   return Array.from({ length: n }, (_, i) => {
     const v = xc?.values[i];
-    return v === null || v === undefined ? String(i + 1) : String(v);
+    return v === null || v === undefined ? String(i + 1) : escapeMarkup(String(v));
   });
 }
 
 // Layout caches. A layer's layout depends only on the layer object and the project's sheets (plus text
 // metrics, hence the font generation). Immer keeps untouched objects' identity, so during a drag only the
 // moved layer is laid out again; every other layer, and every graph that did not change, is served from here.
-const layerLayoutCache = new WeakMap<Layer, { sheets: Project["sheets"]; gen: number; ll: LayerLayout }>();
-const graphLayoutCache = new WeakMap<Graph, { sheets: Project["sheets"]; gen: number; layout: GraphLayout }>();
+const layerLayoutCache = new WeakMap<Layer, { sheets: Project["sheets"]; palette: string[]; gen: number; ll: LayerLayout }>();
+const graphLayoutCache = new WeakMap<Graph, { sheets: Project["sheets"]; palette: string[]; gen: number; layout: GraphLayout }>();
 let layoutGen = 0;
 onFontsChanged(() => layoutGen++);
 /** Dev-only counters to verify that caching works (window.__layoutStats). */
@@ -664,13 +783,14 @@ export const layoutStats = { layerHits: 0, layerMisses: 0, graphHits: 0, graphMi
 export function layoutLayer(project: Project, layer: Layer): LayerLayout {
   const gen = layoutGen + fontGeneration;
   const hit = layerLayoutCache.get(layer);
-  if (hit && hit.sheets === project.sheets && hit.gen === gen) {
+  // the palette is read by bars colored per category: a new palette in Settings lays the layer out again
+  if (hit && hit.sheets === project.sheets && hit.palette === project.defaults.colors && hit.gen === gen) {
     layoutStats.layerHits++;
     return hit.ll;
   }
   layoutStats.layerMisses++;
   const ll = computeLayerLayout(project, layer);
-  layerLayoutCache.set(layer, { sheets: project.sheets, gen, ll });
+  layerLayoutCache.set(layer, { sheets: project.sheets, palette: project.defaults.colors, gen, ll });
   return ll;
 }
 
@@ -764,7 +884,8 @@ function computeLayerLayout(project: Project, stored: Layer): LayerLayout {
     zScale = buildScale(za, [0, 1], plotAxisExtent(layer, "z", ctx, isLogScale(za.scale)));
   }
 
-  const legend = legendGeom(layer, layer.legend, layer.legend.style);
+  const excluded = excludedPlotIds(project, layer);
+  const legend = legendGeom(layer, layer.legend, layer.legend.style, excluded);
 
   // color scale: first colormapped plot
   let colorScale: ColorScaleGeom | undefined;
@@ -773,24 +894,23 @@ function computeLayerLayout(project: Project, stored: Layer): LayerLayout {
   if (cs && cs.visible && cmPlot) {
     const mapper = colors.get(cmPlot.id)!;
     const manualStep = cs.tickStep && cs.tickStep > 0 && !mapper.log ? cs.tickStep : null;
-    const csAxis: Axis = { ...xa, scale: mapper.log ? "log" : "linear", auto: false, reversed: false, from: mapper.min, to: mapper.max, majorMode: undefined, majorStep: manualStep, breaks: [], ...(cs.decimals != null ? { numberFormat: "fixed" as const, decimals: Math.max(0, Math.round(cs.decimals)) } : {}) };
-    let sc = buildScale(csAxis, [cs.lengthMm, 0], [mapper.min, mapper.max]);
-    // automatic ticks on a short bar: a wider step, so that the labels do not run into each other
-    if (!manualStep && !mapper.log && !mapper.discrete && mapper.max > mapper.min) {
-      const step = colorScaleStep(sc.step, cs.lengthMm / (mapper.max - mapper.min), lineHeightMm(cs.style));
-      if (step !== sc.step) {
-        csAxis.majorStep = step;
-        sc = buildScale(csAxis, [cs.lengthMm, 0], [mapper.min, mapper.max]);
-      }
-    }
-    let ticks = sc.major.map((v) => ({ value: v, r: sc.map(v)!, text: formatTick(v, csAxis, sc.step) })).filter((t) => t.r !== null);
+    // the color scale has ticks of its own: nothing of the x axis's custom ticks, breaks or step
+    const csAxis: Axis = { ...xa, scale: mapper.log ? "log" : "linear", auto: false, reversed: false, from: mapper.min, to: mapper.max, majorMode: undefined, majorStep: manualStep, breaks: [], customTicks: undefined, customTicksMode: undefined, ...(cs.decimals != null ? { numberFormat: "fixed" as const, decimals: Math.max(0, Math.round(cs.decimals)) } : {}) };
+    // automatic ticks: a step that suits the length of the bar, as on an axis (no hiding of labels that touch)
+    if (!manualStep && !mapper.log && !mapper.discrete && mapper.max > mapper.min) csAxis.majorStep = colorScaleAutoStep(mapper.min, mapper.max, cs.lengthMm);
+    const sc = buildScale(csAxis, [cs.lengthMm, 0], [mapper.min, mapper.max]);
+    let specs: TickToFormat[] = sc.major.map((v) => ({ value: v, scale: csAxis.scale, step: sc.step }));
     if (mapper.discrete) {
-      // label the band boundaries instead of nice ticks
+      // label the band boundaries instead of nice ticks, with the decimals they need
       const n = mapper.discrete;
       const bound = (k: number) => (mapper.log ? Math.pow(10, Math.log10(mapper.min) + ((Math.log10(mapper.max) - Math.log10(mapper.min)) * k) / n) : mapper.min + ((mapper.max - mapper.min) * k) / n);
+      const bounds = Array.from({ length: n + 1 }, (_, k) => bound(k));
       const step = (mapper.max - mapper.min) / n;
-      ticks = Array.from({ length: n + 1 }, (_, k) => bound(k)).map((v) => ({ value: v, r: sc.map(v)!, text: formatTick(v, csAxis, step) })).filter((t) => t.r !== null);
+      const dec = bandDecimals(bounds, step, mapper.log);
+      specs = bounds.map((v, k) => ({ value: v, scale: csAxis.scale, step, decimals: dec[k] }));
     }
+    const texts = formatTickLabels(specs, csAxis);
+    const ticks = specs.map((t, k) => ({ value: t.value, r: sc.map(t.value)!, text: texts[k] })).filter((t) => t.r !== null);
     colorScale = { x: f.xMm + cs.xMm, y: f.yMm + cs.yMm, w: cs.widthMm, h: cs.lengthMm, mapper, ticks, plotId: cmPlot.id };
   }
 
@@ -841,7 +961,7 @@ function computeLayerLayout(project: Project, stored: Layer): LayerLayout {
     const pad = sh.kind === "bracket" ? Math.max(sh.headSizeMm, sh.label ? bracketLabelMm(sh) : 0) : 0;
     boxesB.push({ x0: Math.min(m.x1, m.x2) - pad, y0: Math.min(m.y1, m.y2) - pad, x1: Math.max(m.x1, m.x2) + pad, y1: Math.max(m.y1, m.y2) + pad });
   }
-  return { layer, x, y, y2, data, bins, matrices, colors, boxes, categories, barPlots, horizontalBars, palette: project.defaults.colors, legend, colorScale, is3d, projector, zScale, shapeMm, shapePointsMm, textMm, toData: toDataFn, toMm: toMmFn, bbox: unionBBox(boxesB) };
+  return { layer, x, y, y2, data, bins, matrices, colors, boxes, categories, barPlots, horizontalBars, palette: project.defaults.colors, legend, excluded, colorScale, is3d, projector, zScale, shapeMm, shapePointsMm, textMm, toData: toDataFn, toMm: toMmFn, bbox: unionBBox(boxesB) };
 }
 
 /**
@@ -862,13 +982,13 @@ export const CANVAS_MARGIN_MM = 2;
 export function layoutGraph(project: Project, graph: Graph): GraphLayout {
   const gen = layoutGen + fontGeneration;
   const hit = graphLayoutCache.get(graph);
-  if (hit && hit.sheets === project.sheets && hit.gen === gen) {
+  if (hit && hit.sheets === project.sheets && hit.palette === project.defaults.colors && hit.gen === gen) {
     layoutStats.graphHits++;
     return hit.layout;
   }
   layoutStats.graphMisses++;
   const layout = computeGraphLayout(project, graph);
-  graphLayoutCache.set(graph, { sheets: project.sheets, gen, layout });
+  graphLayoutCache.set(graph, { sheets: project.sheets, palette: project.defaults.colors, gen, layout });
   return layout;
 }
 

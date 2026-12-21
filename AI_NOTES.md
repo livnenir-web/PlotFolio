@@ -25,8 +25,8 @@ renderer (no charting library), Glide Data Grid for the sheet, mathjs for formul
 | Interaction | `src/graph/GraphView.tsx` (large) | Canvas view: selection, lasso, drags (move/resize/rotate/handles), drawing tools, groups, smart alignment guides, grid arrangement, keyboard shortcuts, context menus, toolbar. Move drags set `transform` on `data-drag` groups and commit one store write at pointer-up. Shift during a drag keeps it on a line (`src/graph/constrain.ts`): moves go level or upright (and do not snap), a line end or the end vertex of a polyline turns in 45° steps or slides along its own direction, a rect / ellipse keeps its proportions, a polyline segment being placed keeps to 45° steps. Lines, arrows, polylines and pen strokes carry a shape at each end (`headStart` / `headEnd` with `headStartShape` / `headEndShape`: arrow, circle, square, diamond, bar; `lineEndOf` and `cutPolylineEnd` in `paths.ts`, drawn by `LineEndMark` in `GraphSvg.tsx`). |
 | Inspector | `src/graph/inspector/*.tsx`, `src/app/Inspector.tsx` | Right-hand panel editing the selected canvas/layer/axis/plot/legend/text/shape. `upd()` helpers apply an edit to every co-selected object of the same kind (`useCoSelected`). |
 | Sheet | `src/sheet/SheetView.tsx`, `ImportDialog.tsx`, `PlotDialog.tsx`, `stats.ts` | Glide grid with header rows Name / Units / Comments / F(x) / sparkline. Column header drag → drop on a graph adds plots (`src/io/columnDrag.ts`, `columnDrop.ts`). |
-| Formulas | `src/formula/engine.ts` | Column formulas in mathjs (`A*2`, `log10(B)`, `i` = row index). Parsed/compiled expression caches, partial recalculation of dependent columns. |
-| Fitting / analysis | `src/fit/engine.ts`, `functions.ts`, `runFit.ts`, `FitDialog.tsx`; `src/analysis/signal.ts` | LM fits with standard errors, R², χ², confidence and prediction bands (`predictWithBand`); fits re-run when their source sheet changes. Smoothing, derivative, integral, FFT, normalize, average, interpolate. The Analysis commands run from a sheet (`AnalysisDialog`, on its selected columns) or from a graph (`CurveAnalysisDialog`, on its curves with the selected ones checked; they may read several sheets and sit in several panels; results become new columns in the sheet the data came from, named after the curve, or a new sheet on request, and are drawn on the figure, which stays in front: a spectrum or a CDF in a new panel). Both share the command settings and math in `src/analysis/ops.tsx`; `graphCurves.ts` picks the plots and says which kinds a command reads (`CurveUse`: curve commands take symbol and line plots, CDF and Statistics also histograms, boxes and bars; a command never falls back from a selected plot it cannot read to other plots). `start.ts` starts every graph-side command (menu bar and right-click menus). Curve math (`an:math`, graph only): each curve + − × ÷ a number or another curve read at the same x. Right-click a plot ▸ Analyze offers the commands that fit it. A command made of several store calls is one undo step through `oneUndoStep` (`store.ts`). Rule from Nir (2026-11-22): the app is plot-centered — operations start from the figure, and every new data set becomes new columns in the same sheet with a telling title. The Mac menu bar cannot dim items, so a sheet-only command chosen on a graph shows a toast (`needsSheet` in `src/app/menu.ts`) instead of doing nothing. |
+| Formulas | `src/formula/engine.ts` | Column formulas in mathjs (`A*2`, `log10(B)`, `i` = row index). Parsed/compiled expression caches, partial recalculation of dependent columns (`recalculateSheet` leaves the values and error of every column it does not re-evaluate). Letters are positions: every command that inserts, deletes, moves or duplicates columns calls `remapFormulaReferences(before, after)` so references stay on their columns; a reference to a deleted column becomes `deleted_column` ("Uses a deleted column", empty values). Sheet edits go through `onCellsEdited` → `writeTexts`, one undo step per action. Number parsing (`toCell`, `importText.ts`): a comma is a thousands separator only in groups of three (`1,234`), otherwise a decimal comma (`1,5`). Import finds header and units rows (`guessLayout`), skips leading `#` / `%` lines, collapses space-aligned columns, splits units only from `Name (u)` / `Name[u]`, and queues several files (`importQueue` in `dialogs.ts`). |
+| Fitting / analysis | `src/fit/engine.ts`, `functions.ts`, `runFit.ts`, `FitDialog.tsx`; `src/analysis/signal.ts` | LM fits with standard errors, R², χ², confidence and prediction bands (`predictWithBand`); fits re-run when their source sheet changes or their source plot is pointed at other columns (never as an undo step of their own, and a deleted report sheet is not recreated). Fixed parameters are stored in `fit.fixed` and held in every retry; a weighted fit leaves out points without a usable Y error (`stats.leftOut`) and reports a weighted R²; new fits are named "<plot> fit" and copy the source plot's `yAxis`. Curve commands compute on the valid points only (`onValidPoints`) and write each result on its own row; new result columns get unique names (`uniqueColumnNames`); spectra share a frequency column only when the frequencies are identical (`SharedAxes`). No `Math.min(...data)` spreads: they throw on large arrays. Smoothing, derivative, integral, FFT, normalize, average, interpolate. The Analysis commands run from a sheet (`AnalysisDialog`, on its selected columns) or from a graph (`CurveAnalysisDialog`, on its curves with the selected ones checked; they may read several sheets and sit in several panels; results become new columns in the sheet the data came from, named after the curve, or a new sheet on request, and are drawn on the figure, which stays in front: a spectrum or a CDF in a new panel). Both share the command settings and math in `src/analysis/ops.tsx`; `graphCurves.ts` picks the plots and says which kinds a command reads (`CurveUse`: curve commands take symbol and line plots, CDF and Statistics also histograms, boxes and bars; a command never falls back from a selected plot it cannot read to other plots). `start.ts` starts every graph-side command (menu bar and right-click menus). Curve math (`an:math`, graph only): each curve + − × ÷ a number or another curve read at the same x. Right-click a plot ▸ Analyze offers the commands that fit it. A command made of several store calls is one undo step through `oneUndoStep` (`store.ts`). Rule from Nir (2026-11-22): the app is plot-centered — operations start from the figure, and every new data set becomes new columns in the same sheet with a telling title. The Mac menu bar cannot dim items, so a sheet-only command chosen on a graph shows a toast (`needsSheet` in `src/app/menu.ts`) instead of doing nothing. |
 | Statistics | `src/analysis/compare.ts`, `distributions.ts`, `compareGraph.ts`, `CompareDialog.tsx` | Compare Groups (Analysis menu): t-test (Welch, equal variances, paired), one-way ANOVA with Tukey or Holm-corrected pairs, two-sample Kolmogorov–Smirnov (exact p), empirical CDF (`ecdf`). Pure functions, checked against SciPy values in `compare.reference.json`. `compareGraph.ts` puts the result on a graph: brackets over box-type plots (`withBrackets`) or a line of text above a CDF layer. Opened from a sheet the groups are its columns; opened from a graph (`CompareInit` without `sheetId`) they are the plots of the figure, each with the numbers of its data column, whichever sheets they read. Statistics from a graph is a table over the figure (`StatsDialog.tsx`), from a sheet a report sheet (`sheet/stats.ts`). |
 | Excluded points | `src/model/exclude.ts`, `store.excludePoints` / `includePoints` | Right-click a point ▸ Exclude point (or a plot ▸ Exclude points in an x range…). No mask: the value moves from its column to a column "… (excluded)" of the same sheet, on the same row (`column.excludedFrom` = the id of the source column), drawn as a gray hollow plot that is left out of the legend and can be hidden. Fits and analysis read the data column and so skip the point. Include again moves the value back; the column and its plot go with the last point. Formula columns are refused. `pointNear` (GraphView) finds the point, `plotRowIndices` (`graph/data.ts`) its sheet row. |
 | I/O | `src/io/project.ts`, `importFiles.ts`, `importText.ts`, `importXlsx.ts`, `images.ts`, `platform.ts`, `recent.ts` | `.plotproj` (JSON, `PROJECT_VERSION`, optional `view` for restoring tabs/zoom), per-window autosave + recovery, CSV/TSV/Excel import, pictures as `image` shapes (data URLs), platform wrappers around Tauri fs/dialog with browser fallbacks. |
@@ -87,7 +87,11 @@ renderer (no charting library), Glide Data Grid for the sheet, mathjs for formul
   actions, `pauseHistory()` (drags), `undo` / `redo`, and the field's own blur, Enter, Escape or unmount. So a value
   always lands on the object it was typed for and history is never left paused. `endEdit` records the step itself
   (project before the edit, then after), so a field needs no "put the start value back" logic. Never call
-  `temporal.pause()` directly.
+  `temporal.pause()` directly. While focused, `TextField` / `NumberField` keep the typed text; when the edit ends
+  they show what is actually stored (a clamped or refused value never stays on screen). `NumberField allowEmpty`
+  means "empty = automatic" and commits `null`. Sliders and color swatches that write the store use `RangeInput` /
+  `ColorInput` (or `ColorField` / `OpacityField`) from `Fields.tsx`: one drag or one color-panel visit is one undo
+  step; a raw `<input type="range">` or `type="color"` would make one step per notch.
 - **Every inspector is keyed by its object** (`key={layer.id}` and so on in `GraphInspector` and `Inspector`), so
   no field text or local state carries over when another object of the same kind is selected.
 - **"Same style as X axis"** (`axis.sameAsX`) shares the look only: the keys in `AXIS_STYLE_KEYS` (`layout.ts`:
@@ -107,8 +111,15 @@ renderer (no charting library), Glide Data Grid for the sheet, mathjs for formul
   heatmap rasters by a translation-invariant key. `LayerG`, `PlotG`, `AxisG`, `LegendG`, `ShapeG`, `TextG`,
   `CellsG` are `React.memo`. Never write the store per pointer move for a pure move; preview with transforms and
   commit once. Dev globals `window.__layoutStats` / `window.__renderStats` count cache hits and renders.
-- **Undo**: one user action = one undo step. Wrap multi-write actions in `pauseHistory()` … `resumeHistory()` or
-  batch them into a single `mutate`.
+- **Undo**: one user action = one undo step. Wrap multi-write actions in `oneUndoStep(fn)` (it can be nested), in
+  `pauseHistory()` … `resumeHistory()`, or batch them into a single `mutate`. Opening or starting a project clears
+  the history. Changes that are not edits of their own (the project name taken from the file on Save, folding a
+  folder, a column width) go through `rewriteEverywhere` in `store.ts`: no undo step, and undo keeps them.
+  `repairView()` keeps tabs and the current folder consistent after undo, redo and a project from another window.
+  Automatic writes that follow from an edit (the refit of a fit, `applyFit(req, "refit")`) are made with history
+  paused and only when the result differs, so one ⌘Z takes data and fit back together and redo survives.
+  A drag that writes live with history paused puts the stored geometry back exactly (`orig`) before its one
+  recorded write: shape handles, crop handles.
 - **Multi-selection**: `ui.selection` is the primary object, `ui.multi` the others. Inspector edits go to all
   co-selected objects of the same kind through the `upd` helpers; group membership lives in `graph.groups`.
   Rule from Nir (2026-12-01): every command acts on the whole selection, never on the primary object alone. Check
@@ -121,8 +132,37 @@ renderer (no charting library), Glide Data Grid for the sheet, mathjs for formul
   The grid theme needs plain rgba colors (`tint` in `gridTheme.ts`): it cannot read `color-mix()`.
 - **Multi-window**: labels are `main`, `project-<id>`, and pop-outs `<parent>--graph-<id>` / `--sheet-<id>`. Anything
   emitted to a window must use the parent/current label. Menu listeners act only when the window is focused.
+  Listen to events meant for one window with `getCurrentWebviewWindow().listen`, never a plain `listen()`: in
+  tauri 2 an `Any` listener also hears `emitTo` sent to other windows. Project payloads carry the sender's label in
+  `origin`; a project received from the other window is applied with history paused and is never an undo step.
+  When the main window opens a file at launch, an old `autosave.plotproj` is renamed `autosave-recovered-*` and
+  offered in its own window, so nothing overwrites it.
+- **Text from data in markup fields**: column, sheet and category names are data. Put them into plot names, legend
+  entries, axis titles and tick labels through `escapeMarkup` (`src/model/markupEscape.ts`), `columnPlotName` or
+  `axisTitleFor` (name escaped, units kept as markup). `columnDisplayName` is plain text. The other way round,
+  a plot name shown in a list, menu, tooltip or used as a column / sheet name goes through `markupToPlain`.
+  Markup: `^`/`_` take a signed number whole (`cm^-2`), and `\letters` uses the longest known name (`\mum` = μm).
+- **Figure keys and menus**: figure keys do nothing while a dialog is open (`dialogOpen()` in `src/ui/Dialog.tsx`).
+  A context or toolbar menu takes Escape in the capture phase, so Esc only closes the menu; window key handlers
+  return early on `e.defaultPrevented`. Click-versus-drag limits on the canvas are screen pixels (`CLICK_PX`). New
+  labels, shapes, pictures, pastes, functions and dropped columns go to `targetLayer(graph, selection)`
+  (`addData.ts`), never to a hidden layer. Committing an empty label deletes it. Duplicate copies the selection
+  without touching the clipboard; repeated pastes of one clipboard step further each time.
+- **Never auto-hide** (rule from Nir, 2026-12-10): draw every tick label, legend entry and data label the user
+  asked for and give controls instead. Points inside the frame draw their symbols, caps and labels unclipped
+  (the clip sits inside each plot group, `Clipped`); lines, fills and bars stay clipped.
 - **Exports**: `GraphSvg` without `interactive` must produce the same markup as before your change unless the
-  change is intentional. Compare the SHA-256 of `__svg(project, graph)` before and after.
+  change is intentional. Compare the SHA-256 of `__svg(project, graph)` before and after. PNG and JPEG files carry
+  their dpi (`pngWithDpi` / `jpegWithDpi`: pHYs chunk, JFIF density); the canvas limit is 16384 px per side
+  (`maxRasterDpi`), and the export dialog says so instead of failing.
+- **Ticks**: `formatTickLabels` chooses the notation once per axis or color scale (all power notation or none;
+  zero is "0"). Log axes: 1-2-5 labels on short ranges; a typed Major step counts powers of the base. Custom ticks
+  travel as `scale.customValues` / `customReplace` and get the decimals they need. Tolerances are relative to the
+  step or range, never absolute. Axis ranges are stored unflipped; "Reversed" flips them. A switch to a log type
+  replaces non-positive limits (`positiveLogLimits`) and clears the major step.
+- **Bars and boxes**: a bar's category is its sheet row (`pointOfRow`), so a missing value leaves its category
+  empty. Bars and boxes feed the range of their own value axis (`valueAxisOf`). On log axes, bars and histograms
+  start at the frame edge (`logFloor`) and the automatic range uses positive data.
 - **Project files**: add new optional fields to the types; never rename or remove fields without a migration in
   `deserializeProjectFile`. Old files must open. When an existing field starts to mean something different, bump
   `PROJECT_VERSION` (`defaults.ts`) and migrate older versions in `parseProject` (`io/project.ts`), so old figures
@@ -310,8 +350,8 @@ in the fallback font there (Arial).
 - A press on a layer's empty background goes to an object of another layer lying under it there (text, shape,
   legend, color scale, line or scatter curve): `objectUnder` in `GraphView.tsx`, for presses and double-clicks.
   Plots that fill their frame (heatmap, bars) do not take the press, so an inset over them still selects.
-- Color scale: `colorScale.tickStep` / `decimals` (null = automatic; the automatic step widens until the labels
-  clear each other, `colorScaleStep` in `layout.ts`). Its panel also shows the color map fields of the plot it
+- Color scale: `colorScale.tickStep` / `decimals` (null = automatic: `colorScaleAutoStep`, a step from the bar's length,
+  about one tick per 8 mm, never thinned; band boundaries are labelled with `bandDecimals`). Its panel also shows the color map fields of the plot it
   draws (`ColormapFields`), so range and map can be changed from the bar.
 - Lists that can be reordered are also reordered by dragging a row: `ui/reorder.ts` (`reorderRow(scope, id, onMove)`
   spread on each row; pointer events, an insertion line, Esc cancels). Used by the plot list (plots and groups among

@@ -19,6 +19,7 @@ export function defaultMinorFor(scale: AxisScale): number {
   return scale === "log" ? 8 : 1;
 }
 
+/** `eff`: the range the axis is drawn with, in stored order (not flipped by "Reversed"), so it can be stored as manual limits. */
 export function BreaksEditor({ axis, eff, upd }: { axis: Axis; eff: { from: number; to: number; step: number }; upd: (fn: (a: Axis) => void) => void }) {
   const sorted = [...axis.breaks].sort((a, b) => Math.min(a.from, a.to) - Math.min(b.from, b.to));
   const updBreak = (id: string, fn: (b: AxisBreak) => void) =>
@@ -76,15 +77,16 @@ export function BreaksEditor({ axis, eff, upd }: { axis: Axis; eff: { from: numb
         });
       }
     };
-    const setStep = (v: number) => {
-      const val = v > 0 ? v : null;
+    const setStep = (v: number | null) => {
+      const val = v !== null && v > 0 ? v : null;
       if (before) updBreak(before.id, (b) => void (b.after = { ...(b.after ?? {}), majorStep: val }));
       else upd((a) => void (a.majorStep = val));
     };
-    const setMinor = (v: number) => {
-      const val = Math.max(0, Math.round(v));
+    const setMinor = (v: number | null) => {
+      // an emptied field in a later segment goes back to the default (the axis's own count)
+      const val = v === null ? null : Math.max(0, Math.round(v));
       if (before) updBreak(before.id, (b) => void (b.after = { ...(b.after ?? {}), minorCount: val }));
-      else upd((a) => void (a.minorCount = val));
+      else if (val !== null) upd((a) => void (a.minorCount = val));
     };
     return (
       <div key={`seg${i}`} className="break-segment">
@@ -100,8 +102,8 @@ export function BreaksEditor({ axis, eff, upd }: { axis: Axis; eff: { from: numb
           <SelectField<AxisScale> value={scale} options={SCALE_OPTIONS} onChange={setScale} />
         </Row>
         <Row label="Step · Minor" title="Major step (empty = auto) · minor ticks between majors">
-          <NumberField value={majorStep} placeholder={isLogScale(scale) ? "powers" : "auto"} disabled={isLogScale(scale)} onCommit={setStep} />
-          <NumberField value={minor} placeholder={String(before ? (isLogScale(scale) !== isLogScale(axis.scale) ? defaultMinorFor(scale) : axis.minorCount) : axis.minorCount)} step={1} min={0} max={20} onCommit={setMinor} />
+          <NumberField value={majorStep} placeholder={isLogScale(scale) ? "every power" : "auto"} allowEmpty onCommit={setStep} />
+          <NumberField value={minor} placeholder={String(before ? (isLogScale(scale) !== isLogScale(axis.scale) ? defaultMinorFor(scale) : axis.minorCount) : axis.minorCount)} step={1} min={0} max={20} allowEmpty={!!before} onCommit={setMinor} />
         </Row>
       </div>
     );
@@ -122,7 +124,7 @@ export function BreaksEditor({ axis, eff, upd }: { axis: Axis; eff: { from: numb
         <span className="hint">mm</span>
       </Row>
       <Row label="Position" title="Where the gap sits along the axis: 0 % = left/bottom end, 100 % = right/top end. Empty = proportional to the value ranges.">
-        <NumberField value={b.position == null ? null : Number((b.position * 100).toPrecision(6))} placeholder="proportional" min={0} max={100} step={5} style={{ width: 90 }} onCommit={(v) => updBreak(b.id, (x) => void (x.position = Math.min(1, Math.max(0, v / 100))))} />
+        <NumberField value={b.position == null ? null : Number((b.position * 100).toPrecision(6))} placeholder="proportional" min={0} max={100} step={5} style={{ width: 90 }} allowEmpty onCommit={(v) => updBreak(b.id, (x) => void (x.position = v === null ? null : Math.min(1, Math.max(0, v / 100))))} />
         <span className="hint">% of axis</span>
         <button className="btn small" disabled={b.position == null} onClick={() => updBreak(b.id, (x) => void (x.position = null))}>
           Auto

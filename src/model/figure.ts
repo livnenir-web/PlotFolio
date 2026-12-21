@@ -22,9 +22,9 @@ export function setPlotShown(layer: Layer, plot: Plot, shown: boolean): void {
 
 /**
  * Give the plots of a copied layer new ids, and carry along what points at them by id: the fit curves' source plot
- * and the brackets' two plots.
+ * and the brackets' two plots. Returns old id → new id, for what the figure keeps outside the layer (`remapGraphRefs`).
  */
-export function renewPlotIds(layer: Layer, newId: () => string): void {
+export function renewPlotIds(layer: Layer, newId: () => string): Map<string, string> {
   const ids = new Map<string, string>();
   for (const p of layer.plots) {
     const id = newId();
@@ -33,6 +33,43 @@ export function renewPlotIds(layer: Layer, newId: () => string): void {
   }
   for (const p of layer.plots) if (p.fit) p.fit.sourcePlotId = ids.get(p.fit.sourcePlotId) ?? p.fit.sourcePlotId;
   for (const sh of layer.shapes ?? []) if (sh.between) sh.between = [ids.get(sh.between[0]) ?? sh.between[0], ids.get(sh.between[1]) ?? sh.between[1]];
+  return ids;
+}
+
+/** Old id → new id of what a copied figure renamed. Shapes and texts are keyed "<old layer id>:<old id>" (a duplicated layer keeps the ids of its objects). */
+export interface GraphIdMaps {
+  layers: Map<string, string>;
+  plots: Map<string, string>;
+  shapes?: Map<string, string>;
+  texts?: Map<string, string>;
+}
+
+/**
+ * After the layers, plots (and maybe shapes and texts) of a copied figure got new ids: carry along what the figure
+ * keeps about them by id outside the layers — object groups ("layer:<id>", "shape:<layer>:<id>" …), the plots a curve
+ * group shows again (`shownIds`), the plots that reveal and the build-up order of the animation. Members of object
+ * groups that point at nothing in the copy are dropped, and so are groups left with fewer than two.
+ */
+export function remapGraphRefs(graph: Graph, ids: GraphIdMaps): void {
+  const plot = (id: string) => ids.plots.get(id) ?? id;
+  const member = (key: string): string | null => {
+    const [kind, layerId, objId] = key.split(":");
+    const layer = ids.layers.get(layerId);
+    if (!layer) return null;
+    if (kind === "shape" && objId !== undefined) return `${kind}:${layer}:${ids.shapes?.get(`${layerId}:${objId}`) ?? objId}`;
+    if (kind === "text" && objId !== undefined) return `${kind}:${layer}:${ids.texts?.get(`${layerId}:${objId}`) ?? objId}`;
+    return [kind, layer, ...key.split(":").slice(2)].join(":");
+  };
+  if (graph.groups)
+    graph.groups = graph.groups
+      .map((g) => ({ ...g, members: g.members.map(member).filter((m): m is string => m !== null) }))
+      .filter((g) => g.members.length > 1);
+  for (const g of graph.plotGroups ?? []) if (g.shownIds) g.shownIds = g.shownIds.map(plot);
+  const anim = graph.animation;
+  if (anim) {
+    if (anim.reveal?.plotIds) anim.reveal.plotIds = anim.reveal.plotIds.map(plot);
+    if (anim.buildUp?.order) anim.buildUp.order = anim.buildUp.order.map((k) => (k.startsWith("l:") ? `l:${ids.layers.get(k.slice(2)) ?? k.slice(2)}` : k.startsWith("g:") ? k : plot(k)));
+  }
 }
 
 /** Hide or show a layer. The flag is only kept while the layer is hidden, so files of figures without hidden layers do not change. */

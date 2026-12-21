@@ -4,6 +4,7 @@ import { useDialogs } from "../app/dialogs";
 import { useStore } from "../model/store";
 import { describe, statisticsSheet } from "../sheet/stats";
 import { dataCurves } from "./graphCurves";
+import { markupToPlain } from "../graph/textMarkup";
 
 /** Statistics of the plots of a graph: opened with the selected plots ticked. */
 export interface StatsInit {
@@ -30,7 +31,8 @@ export function StatsDialog({ graphId, plotIds }: StatsInit) {
     .filter((c) => picked.includes(c.plot.id))
     .map((c) => {
       const values = project.sheets.find((s) => s.id === c.plot.source.sheetId)?.columns.find((col) => col.id === c.plot.source.yColId)?.values ?? [];
-      return { id: c.plot.id, name: `${c.plot.name}${manyPanels ? ` — ${c.layer.name}` : ""}`, color: c.plot.color, values, stats: describe(values.filter((v): v is number => typeof v === "number")) };
+      // plot names are markup: the table, the clipboard and the report sheet show them as plain text
+      return { id: c.plot.id, name: `${markupToPlain(c.plot.name)}${manyPanels ? ` — ${c.layer.name}` : ""}`, color: c.plot.color, values, stats: describe(values.filter((v): v is number => typeof v === "number")) };
     });
   const withNumbers = rows.filter((r) => r.stats);
   const heads = ["n", "Mean", "SD", "SEM", "Median", "Min", "Max"];
@@ -78,7 +80,7 @@ export function StatsDialog({ graphId, plotIds }: StatsInit) {
               <label key={c.plot.id} className="check" style={{ padding: "2px 4px" }}>
                 <input type="checkbox" checked={picked.includes(c.plot.id)} onChange={(e) => setPicked(e.target.checked ? [...picked, c.plot.id] : picked.filter((k) => k !== c.plot.id))} />
                 <span style={{ width: 9, height: 9, borderRadius: 2, background: c.plot.color, flex: "none" }} />
-                <span>{`${c.plot.name}${manyPanels ? ` — ${c.layer.name}` : ""}`}</span>
+                <span>{`${markupToPlain(c.plot.name)}${manyPanels ? ` — ${c.layer.name}` : ""}`}</span>
               </label>
             ))}
           </div>

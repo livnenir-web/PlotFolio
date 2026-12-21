@@ -98,6 +98,27 @@ export function plotRowIndices(project: Project, plot: Plot): number[] {
   return rows;
 }
 
+const rowPointCache = new WeakMap<XYData, number[]>();
+
+/**
+ * For a plot read by sheet row (bars and boxes: `getPlotData(…, { ignoreX: true })` gives x = row + 1), the index of
+ * its point on each row, or -1 where the row has no number. A bar keeps its category (its row) when rows above it
+ * are empty, and grouped or stacked series stay in step. Cached on the data object.
+ */
+export function pointOfRow(d: XYData): number[] {
+  const hit = rowPointCache.get(d);
+  if (hit) return hit;
+  let n = 0;
+  for (const x of d.x) if (Number.isFinite(x) && x > n) n = Math.round(x);
+  const out = new Array<number>(n).fill(-1);
+  d.x.forEach((x, k) => {
+    const i = Math.round(x) - 1;
+    if (i >= 0 && i < n && out[i] < 0) out[i] = k;
+  });
+  rowPointCache.set(d, out);
+  return out;
+}
+
 export interface XYZData extends XYData {
   z: number[];
 }

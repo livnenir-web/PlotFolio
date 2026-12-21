@@ -64,6 +64,23 @@ describe("animation frames", () => {
     expect(mid.anim!.partial.size).toBe(0);
   });
 
+  it("shows the last point of a symbol plot on the final frame", () => {
+    // 5.4 + (25.2 − 5.4)·1 is 25.199999999999996 in floating point: the end of the sweep must still reach 25.2
+    const { p, g } = setup([5.4, 10, 15, 25.2], [1, 2, 3, 4]);
+    for (const pl of g.layers[0].plots) {
+      pl.showLine = false;
+      pl.showMarkers = true;
+    }
+    const layout = layoutGraph(p, g);
+    const a = g.layers[0].plots[0];
+    const end = animationFrame(layout, anim(), 1).layers[0];
+    expect(end.data.get(a.id)!.x).toEqual([5.4, 10, 15, 25.2]);
+    expect(end.anim!.markers.find((k) => k.plotId === a.id)).toMatchObject({ x: 25.2, y: 4 });
+    // the last frame of the schedule is t = 1 exactly
+    const sch = frameSchedule(anim());
+    expect(sch.tAt(sch.count - 1)).toBe(1);
+  });
+
   it("keeps a symbol-only plot on its real points", () => {
     const { p, g } = setup();
     g.layers[0].plots[0].showLine = false;

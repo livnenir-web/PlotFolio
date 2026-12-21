@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { markupToPlain } from "../textMarkup";
 import { create } from "zustand";
 import { useStore } from "../../model/store";
 import type { Graph, GroupColors, Layer, Plot, PlotGroup, Selection } from "../../model/types";
@@ -123,7 +124,7 @@ export function PlotList({ graph, layer }: { graph: Graph; layer: Layer }) {
         onDoubleClick={() => openPlots([p.id])}
       >
         <span className="swatch" style={{ background: p.color, opacity: p.visible ? 1 : 0.35 }} />
-        <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", opacity: p.visible ? 1 : 0.55 }}>{p.name}</span>
+        <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", opacity: p.visible ? 1 : 0.55 }}>{markupToPlain(p.name)}</span>
         <button
           className="icon-btn tiny"
           title={many ? `Draw ${what} later (on top)` : group ? "Draw later (on top), within the group" : "Draw later (on top)"}
@@ -301,7 +302,7 @@ export function PlotGroupSection({ graph, layer, plot, group, whole }: { graph: 
           <optgroup label="Palettes">
             {PALETTES.map((p) => (
               <option key={p.id} value={`palette:${p.id}`}>
-                {p.name}
+                {markupToPlain(p.name)}
               </option>
             ))}
           </optgroup>
@@ -320,7 +321,7 @@ export function PlotGroupSection({ graph, layer, plot, group, whole }: { graph: 
       <Row label="">
         <span className="group-strip wide">
           {here.map((p) => (
-            <span key={p.id} style={{ background: p.color, opacity: p.visible ? 1 : 0.3 }} title={p.name + (p.visible ? "" : " (hidden)")} />
+            <span key={p.id} style={{ background: p.color, opacity: p.visible ? 1 : 0.3 }} title={markupToPlain(p.name) + (p.visible ? "" : " (hidden)")} />
           ))}
         </span>
       </Row>

@@ -49,6 +49,21 @@ export async function pickSaveFile(filters: FileFilter[], defaultName?: string):
   return res ?? null;
 }
 
+/** A message the user has to acknowledge (a save that failed): the system's alert in the desktop app, the browser's otherwise. */
+export async function showMessage(text: string, kind: "info" | "warning" | "error" = "error", title = "PlotFolio"): Promise<void> {
+  if (isTauri()) {
+    const { message } = await import("@tauri-apps/plugin-dialog");
+    await message(text, { title, kind });
+    return;
+  }
+  window.alert(text);
+}
+
+/** The text of an error thrown by a file operation (Tauri throws plain strings). */
+export function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : typeof e === "string" ? e : String(e);
+}
+
 /** Choose a folder (desktop app only). */
 export async function pickDirectory(title?: string): Promise<string | null> {
   if (!isTauri()) return null;

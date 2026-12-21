@@ -242,3 +242,19 @@ export function dashArray(line: Pick<LineOptions, "style" | "dashPt">, lwMm: num
       return undefined;
   }
 }
+
+/**
+ * One arm of an error bar: from the point at (`along0`, `across`) to `end` along the bar (mm; vertical bars run
+ * along y). Error bars are drawn unclipped, so the arm is cut at the frame (`lo`…`hi` along the bar) itself, and its
+ * cap (half-width `cap`) is drawn only where the end lies inside the frame. `end` null: the end cannot be shown (a
+ * value ≤ 0 on a log axis) and the arm runs to `floor`, the frame edge of the small values, without a cap.
+ */
+export function errorArm(vertical: boolean, across: number, along0: number, end: number | null, cap: number, lo: number, hi: number, floor: number | null): string {
+  const tol = 1e-6;
+  const to = end ?? floor;
+  if (to === null) return "";
+  const inside = end !== null && end >= lo - tol && end <= hi + tol;
+  const e = inside ? end : Math.min(hi, Math.max(lo, to));
+  if (vertical) return `M${f(across)} ${f(along0)}V${f(e)}` + (inside ? `M${f(across - cap)} ${f(e)}H${f(across + cap)}` : "");
+  return `M${f(along0)} ${f(across)}H${f(e)}` + (inside ? `M${f(e)} ${f(across - cap)}V${f(across + cap)}` : "");
+}

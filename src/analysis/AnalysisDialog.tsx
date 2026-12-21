@@ -2,13 +2,13 @@ import { useMemo, useState } from "react";
 import { Dialog } from "../ui/Dialog";
 import { NumberField, Row, Segmented, SelectField } from "../ui/Fields";
 import { useDialogs } from "../app/dialogs";
-import { useStore } from "../model/store";
+import { oneUndoStep, useStore } from "../model/store";
 import { columnLetter, newColumn, uid, uniqueName } from "../model/defaults";
 import type { Column, Sheet } from "../model/types";
 import { sheetSelectionRef, DESIGNATION_LABEL } from "../sheet/SheetView";
 import { ecdf } from "./compare";
-import { averageCurves, fftSpectrum, fillValues, type FillMode } from "./signal";
-import { averageNames, sameNumbers } from "./results";
+import { averageCurves, fftSpectrum, fillValues, validPairs, type FillMode } from "./signal";
+import { SharedAxes, averageNames, sameNumbers, uniqueColumnNames } from "./results";
 import { ANALYSIS_LABELS, DEFAULT_OPTIONS, OptionFields, RESULT_SUFFIX, analysisInfo, applyCurveOp, freqUnits, isCurveOp, resultUnits, type AnalysisOp, type AnalysisOptions } from "./ops";
 
 export { ANALYSIS_LABELS, freqUnits, type AnalysisOp } from "./ops";
@@ -62,7 +62,9 @@ export function AnalysisDialog({ op, sheetId }: { op: Exclude<AnalysisOp, "math"
   };
   const r6 = (v: number) => (Number.isFinite(v) ? Number(v.toPrecision(10)) : null);
   const ys = (i: number) => sheet.columns[i].values.map(num);
-  const xs = (i: number) => (i >= 0 ? sheet.columns[i].values.map(num) : sheet.columns[0].values.map((_, k) => k + 1));
+  // without an X column, the row numbers of every row of the sheet
+  const rows = sheet.columns.reduce((m, c) => Math.max(m, c.values.length), 0);
+  const xs = (i: number) => (i >= 0 ? sheet.columns[i].values.map(num) : Array.from({ length: rows }, (_, k) => k + 1));
 
   const run = () => {
     setError(null);
@@ -71,12 +73,15 @@ export function AnalysisDialog({ op, sheetId }: { op: Exclude<AnalysisOp, "math"
       let newSheet: Sheet | null = null;
       if (op === "fill") {
         const targets = yIdx.length ? yIdx : [sheet.columns.length];
-        for (const t of targets) {
-          st.ensureColumns(sheet.id, t + 1);
-          const col = useStore.getState().project.sheets.find((s) => s.id === sheet.id)!.columns[t];
-          st.updateColumn(sheet.id, col.id, { formula: undefined });
-          st.setCells(sheet.id, fillValues(fillMode, Math.max(1, Math.round(fillN)), fillA, fillB).map((v, row) => ({ col: t, row, value: r6(v) })));
-        }
+        // one undo step for every column filled
+        oneUndoStep(() => {
+          for (const t of targets) {
+            st.ensureColumns(sheet.id, t + 1);
+            const col = useStore.getState().project.sheets.find((s) => s.id === sheet.id)!.columns[t];
+            st.updateColumn(sheet.id, col.id, { formula: undefined });
+            st.setCells(sheet.id, fillValues(fillMode, Math.max(1, Math.round(fillN)), fillA, fillB).map((v, row) => ({ col: t, row, value: r6(v) })));
+          }
+        });
         close();
         return;
       }
@@ -102,19 +107,23 @@ export function AnalysisDialog({ op, sheetId }: { op: Exclude<AnalysisOp, "math"
         else newCols.push(...cols);
       } else if (op === "fft") {
         const cols: Column[] = [];
-        const freqOf = new Set<number>();
+        // columns of one X column share a frequency column only when their frequencies are the same
+        const freqs = new SharedAxes<true>();
         for (const i of yIdx) {
           const xi = xFor(sheet, i);
-          const s = fftSpectrum(xs(xi), ys(i), o.fftWindow);
+          // the points only: empty cells (an excluded point, a shorter column) are skipped
+          const d = validPairs(xs(xi), ys(i));
+          if (d.x.length < 2) continue;
+          const s = fftSpectrum(d.x, d.y, o.fftWindow);
           const xc = sheet.columns[xi];
-          // columns measured against the same X column share one frequency column
-          if (!freqOf.has(xi)) {
+          if (!freqs.find(String(xi), s.freq)) {
             cols.push(mk(xc?.longName ? `Frequency (from ${xc.longName})` : "Frequency", freqUnits(xc?.units), "X", s.freq.map(r6)));
-            freqOf.add(xi);
+            freqs.add(String(xi), s.freq, true);
           }
           cols.push(mk(`${nameOf(i)} (FFT amplitude)`, sheet.columns[i].units, "Y", s.amplitude.map(r6)));
           cols.push(mk(`${nameOf(i)} (FFT power)`, "", "Y", s.power.map(r6)));
         }
+        if (!cols.length) throw new Error("The selected columns hold fewer than two points");
         if (output === "sheet") newSheet = { id: uid(), name: sheetNamed("FFT"), columns: cols };
         else newCols.push(...cols);
       } else if (op === "cdf") {
@@ -130,20 +139,32 @@ export function AnalysisDialog({ op, sheetId }: { op: Exclude<AnalysisOp, "math"
         if (output === "sheet") newSheet = { id: uid(), name: sheetNamed("CDF"), columns: cols };
         else newCols.push(...cols);
       } else if (isCurveOp(op)) {
+        // each result with the X column its rows follow: its own, or the target of an interpolation
+        const results: { xi: number; col: Column }[] = [];
         for (const i of yIdx) {
           const col = sheet.columns[i];
           const v = applyCurveOp(op, xs(xFor(sheet, i)), ys(i), o, xs(targetX));
-          newCols.push(mk(`${nameOf(i)} (${RESULT_SUFFIX[op]})`, resultUnits(op, col.units, sheet.columns[xFor(sheet, i)]?.units), "Y", v.map(r6)));
+          results.push({ xi: op === "interpolate" ? targetX : xFor(sheet, i), col: mk(`${nameOf(i)} (${RESULT_SUFFIX[op]})`, resultUnits(op, col.units, sheet.columns[xFor(sheet, i)]?.units), "Y", v.map(r6)) });
         }
         if (output === "sheet") {
-          const xi = xFor(sheet, yIdx[0]);
-          const xc = op === "interpolate" ? sheet.columns[targetX] : sheet.columns[xi];
-          const xcol = xc ? mk(xc.longName || "X", xc.units, "X", [...xc.values]) : mk("Row", "", "X", newCols[0].values.map((_, k) => k + 1));
-          newSheet = { id: uid(), name: sheetNamed(ANALYSIS_LABELS[op]), columns: [xcol, ...newCols] };
-        }
+          // a new sheet: each X column once, followed by the results that go with it
+          const cols: Column[] = [];
+          for (const xi of [...new Set(results.map((r) => r.xi))]) {
+            const xc = sheet.columns[xi];
+            cols.push(xc ? mk(xc.longName || "X", xc.units, "X", [...xc.values]) : mk("Row", "", "X", Array.from({ length: rows }, (_, k) => k + 1)));
+            for (const r of results) if (r.xi === xi) cols.push(r.col);
+          }
+          newSheet = { id: uid(), name: sheetNamed(ANALYSIS_LABELS[op]), columns: cols };
+        } else newCols.push(...results.map((r) => r.col));
       }
-      if (newSheet) st.addSheetObject(newSheet);
-      else if (newCols.length) st.appendColumns(sheet.id, newCols);
+      // repeated runs give "… 2" names: no two columns of a sheet share one
+      if (newSheet) {
+        uniqueColumnNames([], newSheet.columns);
+        st.addSheetObject(newSheet);
+      } else if (newCols.length) {
+        uniqueColumnNames(sheet.columns, newCols);
+        st.appendColumns(sheet.id, newCols);
+      }
       close();
     } catch (e) {
       setError((e as Error).message);

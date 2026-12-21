@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { markupToPlain } from "../textMarkup";
 import { create } from "zustand";
 import { useStore } from "../../model/store";
 import { useDialogs } from "../../app/dialogs";
@@ -232,9 +233,9 @@ export function AnimationGroup({ graph }: { graph: Graph }) {
           {r.mode === "x" && rangeLayer && (
             <>
               <Row label="Range" title="The x values the animation runs through. Empty fields use the data inside the x axis. In a figure with several layers the range is for the first animated one and for layers with the same x axis title; other layers run through their own range.">
-                <NumberField value={r.from} placeholder={range ? String(short(range.from)) : "start"} onCommit={(v) => upd((a) => void (a.reveal.from = v))} />
+                <NumberField value={r.from} placeholder={range ? String(short(range.from)) : "start"} allowEmpty onCommit={(v) => upd((a) => void (a.reveal.from = v))} />
                 <span className="hint">to</span>
-                <NumberField value={r.to} placeholder={range ? String(short(range.to)) : "end"} onCommit={(v) => upd((a) => void (a.reveal.to = v))} />
+                <NumberField value={r.to} placeholder={range ? String(short(range.to)) : "end"} allowEmpty onCommit={(v) => upd((a) => void (a.reveal.to = v))} />
               </Row>
               <Row label="">
                 <button className={"btn small" + (picking ? " on" : "")} title="Drag across the data area of the figure to choose the range" onClick={pickRange}>
@@ -295,7 +296,7 @@ export function AnimationGroup({ graph }: { graph: Graph }) {
                   const kids = blocks.map((b) => {
                     if (!b.group) {
                       const p = b.plots[0];
-                      return <PlotNode key={p.id} name={p.name} color={p.color} checked={isOn(p.id)} onChange={(v) => togglePlots([p.id], v)} pad={nested} />;
+                      return <PlotNode key={p.id} name={markupToPlain(p.name)} color={p.color} checked={isOn(p.id)} onChange={(v) => togglePlots([p.id], v)} pad={nested} />;
                     }
                     const gIds = b.plots.map((p) => p.id);
                     const gKey = "anim:" + l.id + ":" + b.group.id;
@@ -315,7 +316,7 @@ export function AnimationGroup({ graph }: { graph: Graph }) {
                         {gOpen && (
                           <div className="kids">
                             {b.plots.map((p) => (
-                              <PlotNode key={p.id} name={p.name} color={p.color} checked={isOn(p.id)} onChange={(v) => togglePlots([p.id], v)} pad={nested} />
+                              <PlotNode key={p.id} name={markupToPlain(p.name)} color={p.color} checked={isOn(p.id)} onChange={(v) => togglePlots([p.id], v)} pad={nested} />
                             ))}
                           </div>
                         )}

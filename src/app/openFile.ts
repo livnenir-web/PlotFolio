@@ -4,7 +4,7 @@
 import { isTauri } from "../io/platform";
 import { useStore } from "../model/store";
 import { useDialogs } from "./dialogs";
-import { openProject } from "../io/project";
+import { openProject, updateTitle } from "../io/project";
 import { guardedOpen } from "./menu";
 import { windowStartParams } from "./windows";
 
@@ -29,8 +29,10 @@ export async function openPendingFile(): Promise<boolean> {
 /** While running: a double-clicked project opens in its own window (or comes to the front if already open). */
 export async function installOpenFileListener(): Promise<() => void> {
   if (!isTauri()) return () => {};
-  const { listen } = await import("@tauri-apps/api/event");
-  return listen<string[]>("open-file", (e) => {
+  // the Rust side sends the file to one project window (emit_to): listen on this window only, since a plain
+  // listen() hears what is sent to every other window as well
+  const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+  return getCurrentWebviewWindow().listen<string[]>("open-file", (e) => {
     const p = e.payload.find((x) => x.toLowerCase().endsWith(".plotproj"));
     if (!p) return;
     // the launch path is also queued and opened by openPendingFile; skip the duplicate event
@@ -53,6 +55,7 @@ export async function openProjectFromUrl(url: string, name?: string): Promise<bo
   const { project, view } = deserializeProjectFile(await res.text());
   if (name) project.name = name;
   useStore.getState().loadProject(project, null, view);
+  void updateTitle();
   return true;
 }
 

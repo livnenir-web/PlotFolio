@@ -1,5 +1,5 @@
 import { Dialog } from "../ui/Dialog";
-import { FontFields, Group, NumberField, Row, Segmented, SelectField } from "../ui/Fields";
+import { ColorInput, FontFields, Group, NumberField, RangeInput, Row, Segmented, SelectField } from "../ui/Fields";
 import { PALETTES, paletteIdOf } from "../model/palettes";
 import { useDialogs } from "./dialogs";
 import { useStore } from "../model/store";
@@ -87,7 +87,7 @@ export function SettingsDialog() {
             </Row>
             <div style={{ display: "flex", gap: 3, marginLeft: 88 }}>
               {d.colors.map((c, i) => (
-                <input key={i} type="color" value={c} className="input" style={{ width: 22, padding: 0 }} onChange={(e) => upd((x) => void (x.colors[i] = e.target.value))} />
+                <ColorInput key={i} value={c} style={{ width: 22, padding: 0 }} onChange={(v) => upd((x) => void (x.colors[i] = v))} />
               ))}
             </div>
           </Group>
@@ -110,7 +110,7 @@ export function SettingsDialog() {
               <NumberField value={d.exportDpi} step={50} min={36} onCommit={(v) => upd((x) => void (x.exportDpi = v))} style={{ width: 70 }} />
             </Row>
             <Row label="JPEG quality" title="Higher keeps more detail and makes larger files">
-              <input type="range" min={0.5} max={1} step={0.01} value={d.jpegQuality} onChange={(e) => upd((x) => void (x.jpegQuality = Number(e.target.value)))} style={{ flex: 1, minWidth: 40 }} />
+              <RangeInput min={0.5} max={1} step={0.01} value={d.jpegQuality} onChange={(v) => upd((x) => void (x.jpegQuality = v))} style={{ flex: 1, minWidth: 40 }} />
               <span className="hint" style={{ width: 34, textAlign: "right" }}>
                 {Math.round(d.jpegQuality * 100)}%
               </span>

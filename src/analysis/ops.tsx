@@ -1,5 +1,5 @@
 import { CheckField, NumberField, Row, Segmented, SelectField } from "../ui/Fields";
-import { derivative, integrate, interpolate, movingAverage, normalize, savitzkyGolay, type NormalizeMode } from "./signal";
+import { derivative, integrate, interpolate, movingAverage, normalize, onValidPoints, savitzkyGolay, type NormalizeMode } from "./signal";
 
 // What the Analysis commands share whether they start from a sheet (columns) or from a graph (curves): the
 // command names, their settings with the fields that edit them, and the per-curve math.
@@ -55,12 +55,16 @@ export function resultUnits(op: CurveOp, yUnits: string, xUnits: string | undefi
   return op === "normalize" ? "" : yUnits;
 }
 
-/** One curve through a command: y on the same x, or — for "interpolate" — y at the x values of `targetX`. */
+/**
+ * One curve through a command: y on the same x, row for row, or — for "interpolate" — y at the x values of
+ * `targetX`. Computed on the points only: a row without a number in x or y is skipped (an excluded point, a
+ * column shorter than its sheet), and its result cell stays empty.
+ */
 export function applyCurveOp(op: CurveOp, x: number[], y: number[], o: AnalysisOptions, targetX: number[] = x): number[] {
-  if (op === "smooth") return o.method === "sg" ? savitzkyGolay(y, o.window, o.order) : movingAverage(y, o.window);
-  if (op === "derivative") return derivative(x, y);
-  if (op === "integrate") return integrate(x, y);
-  if (op === "normalize") return normalize(y, o.normMode);
+  if (op === "smooth") return onValidPoints(x, y, (_, v) => (o.method === "sg" ? savitzkyGolay(v, o.window, o.order) : movingAverage(v, o.window)));
+  if (op === "derivative") return onValidPoints(x, y, derivative);
+  if (op === "integrate") return onValidPoints(x, y, integrate);
+  if (op === "normalize") return onValidPoints(x, y, (_, v) => normalize(v, o.normMode));
   return interpolate(x, y, targetX);
 }
 

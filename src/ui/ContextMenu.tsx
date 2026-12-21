@@ -17,15 +17,22 @@ export function ContextMenu({ menu, onClose }: { menu: MenuState | null; onClose
   useEffect(() => {
     if (!menu) return;
     const close = () => onClose();
-    const key = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    // Esc closes the menu and nothing else: it is taken before the page sees it (the figure behind would
+    // otherwise also clear its selection)
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+    };
     window.addEventListener("mousedown", close);
     window.addEventListener("blur", close);
-    window.addEventListener("keydown", key);
+    window.addEventListener("keydown", key, true);
     window.addEventListener("resize", close);
     return () => {
       window.removeEventListener("mousedown", close);
       window.removeEventListener("blur", close);
-      window.removeEventListener("keydown", key);
+      window.removeEventListener("keydown", key, true);
       window.removeEventListener("resize", close);
     };
   }, [menu, onClose]);

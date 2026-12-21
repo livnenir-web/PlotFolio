@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Dialog } from "../ui/Dialog";
 import { Row, SelectField, Segmented } from "../ui/Fields";
 import { useDialogs } from "../app/dialogs";
-import { useStore } from "../model/store";
+import { oneUndoStep, useStore } from "../model/store";
 import { columnLetter } from "../model/defaults";
 import { sheetSelectionRef, DESIGNATION_LABEL } from "./SheetView";
 import type { PlotSource } from "../model/types";
@@ -68,15 +68,18 @@ export function PlotDialog({ sheetId }: { sheetId: string }) {
 
   const doPlot = () => {
     if (!ready) return;
-    const st = useStore.getState();
     const t = target === "new" ? null : { graphId: target, layerId: layerId || "new" };
-    if (matrix || type === "scatter3d") {
-      const graphId = t?.graphId ?? st.addGraph();
-      const lid = t?.layerId ?? st.project.graphs.find((g) => g.id === graphId)?.layers[0].id ?? "new";
-      const src: PlotSource = { sheetId, xColId: xId || null, yColId: yIds[0] ?? "", zColId: zId || null };
-      if (matrix) src.matrix = { ...defaultMatrixSource(sheet), mode: layoutMode, zColId: zId || null };
-      useStore.getState().addPlot(graphId, lid, type, src, undefined, kind.apply);
-    } else st.plotColumns(sheetId, yIds, noXy ? null : xId || null, t, type, kind.apply);
+    // the new graph and its plots are one undo step
+    oneUndoStep(() => {
+      const st = useStore.getState();
+      if (matrix || type === "scatter3d") {
+        const graphId = t?.graphId ?? st.addGraph();
+        const lid = t?.layerId ?? useStore.getState().project.graphs.find((g) => g.id === graphId)?.layers[0].id ?? "new";
+        const src: PlotSource = { sheetId, xColId: xId || null, yColId: yIds[0] ?? "", zColId: zId || null };
+        if (matrix) src.matrix = { ...defaultMatrixSource(sheet), mode: layoutMode, zColId: zId || null };
+        useStore.getState().addPlot(graphId, lid, type, src, undefined, kind.apply);
+      } else st.plotColumns(sheetId, yIds, noXy ? null : xId || null, t, type, kind.apply);
+    });
     close();
   };
 

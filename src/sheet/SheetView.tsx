@@ -22,6 +22,8 @@ import { createPortal } from "react-dom";
 const HDR = 5; // Name, Units, Comments, F(x), sparkline
 const HDR_LABELS = ["Name", "Units", "Comments", "F(x)", ""];
 const ROW_SPARK = 4;
+/** The column field behind each header row; the sparkline row holds none. */
+const HEADER_FIELD: ("longName" | "units" | "comment" | "formula" | null)[] = ["longName", "units", "comment", "formula", null];
 
 /** Tiny line chart of a column's numeric values, drawn in the last header row. */
 const sparklineRenderer: CustomRenderer<SparkCell> = {
@@ -236,52 +238,60 @@ export function SheetView({ sheet }: { sheet: Sheet }) {
     [sheet.columns, theme],
   );
 
-  const onCellEdited = useCallback(
-    ([col, row]: Item, nv: EditableGridCell) => {
-      if (col === 0 || nv.kind !== GridCellKind.Text) return;
-      const idx = col - 1;
-      const text = nv.data ?? "";
-      if (row < HDR) {
-        if (row === ROW_SPARK) return;
-        st.getState().ensureColumns(sheet.id, idx + 1);
-        const c = st.getState().project.sheets.find((s) => s.id === sheet.id)!.columns[idx];
-        const patch = row === 0 ? { longName: text } : row === 1 ? { units: text } : row === 2 ? { comment: text } : { formula: text };
-        st.getState().updateColumn(sheet.id, c.id, patch);
-        return;
+  /**
+   * Text typed, pasted or filled into the grid (`col` = sheet column, `row` = grid row), one write per kind: header
+   * cells set the column's field, data cells its values. Cells right of the sheet create columns only when they
+   * bring text. Not an undo step of its own: callers wrap it (oneUndoStep does not nest).
+   */
+  const writeTexts = useCallback(
+    (items: { col: number; row: number; text: string }[]) => {
+      const live = () => st.getState().project.sheets.find((s) => s.id === sheet.id);
+      const have = live()?.columns.length ?? 0;
+      const useful = items.filter((it) => it.col >= 0 && it.row !== ROW_SPARK && (it.col < have || it.text.trim() !== ""));
+      if (!useful.length) return;
+      const need = useful.reduce((m, it) => Math.max(m, it.col + 1), 0);
+      if (need > have) st.getState().ensureColumns(sheet.id, need);
+      const patches = new Map<number, Partial<Column>>();
+      const edits: CellEdit[] = [];
+      for (const it of useful) {
+        if (it.row < HDR) {
+          const field = HEADER_FIELD[it.row];
+          if (field) patches.set(it.col, { ...patches.get(it.col), [field]: it.text });
+        } else edits.push({ col: it.col, row: it.row - HDR, value: toCell(it.text, false) });
       }
-      st.getState().setCell(sheet.id, idx, row - HDR, toCell(text, false));
+      const cols = live()?.columns ?? [];
+      for (const [c, patch] of patches) if (cols[c]) st.getState().updateColumn(sheet.id, cols[c].id, patch);
+      if (edits.length) st.getState().setCells(sheet.id, edits);
     },
     [sheet.id, st],
+  );
+  /** writeTexts as one undo step. */
+  const applyTexts = useCallback((items: { col: number; row: number; text: string }[]) => oneUndoStep(() => writeTexts(items)), [writeTexts]);
+
+  // every edit of the grid comes here, one call per action: a typed cell, or all the cells of a fill-handle drag
+  const onCellsEdited = useCallback(
+    (items: readonly { location: Item; value: EditableGridCell }[]) => {
+      const texts: { col: number; row: number; text: string }[] = [];
+      for (const { location, value } of items) {
+        const [col, row] = location;
+        if (col === 0 || value.kind !== GridCellKind.Text) continue;
+        texts.push({ col: col - 1, row, text: value.data ?? "" });
+      }
+      if (texts.length) applyTexts(texts);
+      return true; // handled: no call per cell
+    },
+    [applyTexts],
   );
 
   const onPaste = useCallback(
     ([col, row]: Item, values: readonly (readonly string[])[]) => {
       if (col === 0) return false;
-      const idx = col - 1;
-      const edits: CellEdit[] = [];
-      const state = st.getState();
-      let needCols = idx + values.reduce((m, r) => Math.max(m, r.length), 0);
-      needCols = Math.max(needCols, 0);
-      if (needCols > sheet.columns.length) state.ensureColumns(sheet.id, needCols);
-      values.forEach((r, ri) => {
-        const gridRow = row + ri;
-        r.forEach((v, ci) => {
-          const cIdx = idx + ci;
-          if (gridRow < HDR) {
-            const c = st.getState().project.sheets.find((s) => s.id === sheet.id)!.columns[cIdx];
-            if (!c) return;
-            // header rows: Name, Units, Comments, F(x); the sparkline row takes no text
-            const patch = gridRow === 0 ? { longName: v } : gridRow === 1 ? { units: v } : gridRow === 2 ? { comment: v } : gridRow === 3 ? { formula: v } : null;
-            if (patch) st.getState().updateColumn(sheet.id, c.id, patch);
-          } else {
-            edits.push({ col: cIdx, row: gridRow - HDR, value: toCell(v, false) });
-          }
-        });
-      });
-      if (edits.length) st.getState().setCells(sheet.id, edits);
+      const texts: { col: number; row: number; text: string }[] = [];
+      values.forEach((r, ri) => r.forEach((text, ci) => texts.push({ col: col - 1 + ci, row: row + ri, text })));
+      applyTexts(texts);
       return false;
     },
-    [sheet.id, sheet.columns.length, st],
+    [applyTexts],
   );
 
   useEffect(() => {
@@ -297,33 +307,25 @@ export function SheetView({ sheet }: { sheet: Sheet }) {
 
   const onDelete = useCallback(
     (sel: GridSelection) => {
-      const edits: CellEdit[] = [];
-      const state = st.getState();
-      const cols = sel.columns.toArray().map((c) => c - 1).filter((c) => c >= 0 && c < sheet.columns.length);
-      if (cols.length) state.clearColumns(sheet.id, cols);
-      const rows = sel.rows.toArray().map((r) => r - HDR).filter((r) => r >= 0);
-      if (rows.length) state.deleteRows(sheet.id, rows);
-      if (sel.current) {
-        const rects = [sel.current.range, ...sel.current.rangeStack];
-        for (const r of rects) {
-          for (let x = r.x; x < r.x + r.width; x++) {
-            for (let y = r.y; y < r.y + r.height; y++) {
-              if (x === 0) continue;
-              const cIdx = x - 1;
-              if (cIdx >= sheet.columns.length) continue;
-              if (y < HDR) {
-                const c = sheet.columns[cIdx];
-                const patch = y === 0 ? { longName: "" } : y === 1 ? { units: "" } : { formula: "" };
-                state.updateColumn(sheet.id, c.id, patch);
-              } else if (y - HDR < rowCount) edits.push({ col: cIdx, row: y - HDR, value: null });
-            }
+      oneUndoStep(() => {
+        const state = st.getState();
+        const cols = sel.columns.toArray().map((c) => c - 1).filter((c) => c >= 0 && c < sheet.columns.length);
+        if (cols.length) state.clearColumns(sheet.id, cols);
+        const rows = sel.rows.toArray().map((r) => r - HDR).filter((r) => r >= 0);
+        if (rows.length) state.deleteRows(sheet.id, rows);
+        if (!sel.current) return;
+        const texts: { col: number; row: number; text: string }[] = [];
+        for (const r of [sel.current.range, ...sel.current.rangeStack]) {
+          for (let x = Math.max(r.x, 1); x < Math.min(r.x + r.width, sheet.columns.length + 1); x++) {
+            // header rows clear their own field (Name, Units, Comments, F(x)); data rows clear their values
+            for (let y = r.y; y < Math.min(r.y + r.height, HDR + rowCount); y++) texts.push({ col: x - 1, row: y, text: "" });
           }
         }
-      }
-      if (edits.length) state.setCells(sheet.id, edits);
+        if (texts.length) writeTexts(texts);
+      });
       return false;
     },
-    [sheet, rowCount, st],
+    [sheet, rowCount, st, writeTexts],
   );
 
   const onGridSelectionChange = useCallback(
@@ -546,7 +548,7 @@ export function SheetView({ sheet }: { sheet: Sheet }) {
           columns={columns}
           rows={totalRows}
           getCellContent={getCellContent}
-          onCellEdited={onCellEdited}
+          onCellsEdited={onCellsEdited}
           onPaste={onPaste}
           getCellsForSelection={true}
           onDelete={onDelete}
@@ -780,12 +782,13 @@ function FormulaBar({ sheet, colIndex, inputRef }: { sheet: Sheet; colIndex: num
   const col = sheet.columns[colIndex];
   const [text, setText] = useState(col?.formula ?? "");
   useEffect(() => setText(col?.formula ?? ""), [col?.formula, colIndex, sheet.id]);
-  const apply = () => {
-    const state = useStore.getState();
-    state.ensureColumns(sheet.id, colIndex + 1);
-    const c = state.project.sheets.find((s) => s.id === sheet.id)!.columns[colIndex];
-    state.updateColumn(sheet.id, c.id, { formula: text });
-  };
+  const apply = () =>
+    oneUndoStep(() => {
+      const state = useStore.getState();
+      state.ensureColumns(sheet.id, colIndex + 1);
+      const c = useStore.getState().project.sheets.find((s) => s.id === sheet.id)!.columns[colIndex];
+      state.updateColumn(sheet.id, c.id, { formula: text });
+    });
   return (
     <div className="formulabar">
       <span className="colname" title="Column">

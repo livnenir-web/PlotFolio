@@ -3,7 +3,7 @@ import { Dialog } from "../ui/Dialog";
 import { CheckField, NumberField, Row, Segmented } from "../ui/Fields";
 import { useDialogs } from "../app/dialogs";
 import { useStore } from "../model/store";
-import { exportGraphAs, rasterSize } from "./exportGraph";
+import { exportGraphAs, maxRasterDpi, rasterFits, rasterSize } from "./exportGraph";
 import { layoutGraph, pageContent } from "../graph/layout";
 
 export function ExportDialog({ graphId }: { graphId: string }) {
@@ -20,6 +20,8 @@ export function ExportDialog({ graphId }: { graphId: string }) {
   const layout = layoutGraph(project, graph);
   const px = rasterSize(project, graph, dpi);
   const left = pageContent(layout).left;
+  // a picture larger than a canvas can hold cannot be made: say so, and offer no export that would fail
+  const tooLarge = format !== "svg" && !rasterFits(px);
 
   const run = async (target: "file" | "clipboard") => {
     setBusy(true);
@@ -49,10 +51,10 @@ export function ExportDialog({ graphId }: { graphId: string }) {
           <button className="btn" onClick={close}>
             Cancel
           </button>
-          <button className="btn" disabled={busy} onClick={() => void run("clipboard")}>
+          <button className="btn" disabled={busy || tooLarge} onClick={() => void run("clipboard")}>
             Copy to clipboard
           </button>
-          <button className="btn primary" disabled={busy} onClick={() => void run("file")}>
+          <button className="btn primary" disabled={busy || tooLarge} onClick={() => void run("file")}>
             Save…
           </button>
         </>
@@ -103,6 +105,12 @@ export function ExportDialog({ graphId }: { graphId: string }) {
         <Row label="">
           <CheckField label="Transparent background" checked={transparent} onChange={setTransparent} />
         </Row>
+      )}
+      {tooLarge && (
+        <div className="note">
+          {px.width} × {px.height} px is larger than a picture can be drawn (at most 16384 px a side). At this size the
+          resolution can be at most {maxRasterDpi(layout.widthMm, layout.heightMm)} dpi.
+        </div>
       )}
       {left > 0 && (
         <div className="note">

@@ -4,10 +4,30 @@ import { CheckField, NumberField, Row, Segmented } from "../ui/Fields";
 import { useDialogs } from "../app/dialogs";
 import { useStore } from "../model/store";
 import { defaultAnimation } from "../model/defaults";
+import type { AnimationExport } from "../model/types";
 import { frameSchedule } from "../graph/animation";
 import { layoutGraph } from "../graph/layout";
 import { isTauri } from "../io/platform";
 import { animationFrameSize, canExportMp4, exportAnimation, type AnimationFormat } from "./exportAnimation";
+
+/**
+ * Keep the export choices with the figure after a saved export: only when they changed, and never as an undo step
+ * of their own (they are a setting of the dialog, not an edit of the figure).
+ */
+function rememberChoices(graphId: string, choice: AnimationExport): void {
+  const anim = useStore.getState().project.graphs.find((g) => g.id === graphId)?.animation;
+  if (!anim) return;
+  const was = anim.export;
+  if (was && was.format === choice.format && was.widthPx === choice.widthPx && was.transparent === choice.transparent && was.quality === choice.quality) return;
+  const history = useStore.temporal.getState();
+  const tracking = history.isTracking;
+  if (tracking) history.pause();
+  try {
+    useStore.getState().updateGraph(graphId, (g) => void (g.animation && (g.animation.export = { ...choice })));
+  } finally {
+    if (tracking) history.resume();
+  }
+}
 
 /** Save a figure's animation as an MP4 video, a GIF or numbered PNG pictures. */
 export function AnimationExportDialog({ graphId }: { graphId: string }) {
@@ -50,13 +70,12 @@ export function AnimationExportDialog({ graphId }: { graphId: string }) {
     setError(null);
     setProgress({ done: 0, total: sch.count });
     abort.current = new AbortController();
-    // remember the choices with the figure
-    useStore.getState().updateGraph(graphId, (g) => void (g.animation && (g.animation.export = { format, widthPx, transparent, quality })));
     try {
       const st = useStore.getState();
       const g = st.project.graphs.find((x) => x.id === graphId)!;
       const what = await exportAnimation(st.project, g, { format, widthPx, transparent, quality, signal: abort.current.signal, onProgress: (done, total) => setProgress({ done, total }) });
       if (what) {
+        rememberChoices(graphId, { format, widthPx, transparent, quality });
         useDialogs.getState().showToast(`Saved ${what}`);
         useDialogs.getState().setAnimationExport(null);
         return;

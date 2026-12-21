@@ -27,3 +27,51 @@ export function snapDirection(ax: number, ay: number, px: number, py: number, ke
   const len = Math.max(0, dx * Math.cos(best) + dy * Math.sin(best));
   return [ax + Math.cos(best) * len, ay + Math.sin(best) * len];
 }
+
+// Other geometry of canvas gestures, kept here as pure functions so they can be tested.
+
+export interface FrameMm {
+  xMm: number;
+  yMm: number;
+  wMm: number;
+  hMm: number;
+}
+
+/**
+ * Resize a layer frame by dragging one corner by (dx, dy) mm. The opposite corner stays where it is, also with
+ * `square` (Shift), which gives both sides the larger of the two lengths. Sizes are kept at `min` mm or more and
+ * rounded to 0.1 mm.
+ */
+export function resizeFrame<F extends FrameMm>(frame: F, corner: "nw" | "ne" | "sw" | "se", dx: number, dy: number, square: boolean, min = 8): F {
+  const r = (v: number) => Math.round(v * 10) / 10;
+  const west = corner.includes("w");
+  const north = corner.includes("n");
+  let w = Math.max(min, r(frame.wMm + (west ? -dx : dx)));
+  let h = Math.max(min, r(frame.hMm + (north ? -dy : dy)));
+  if (square) w = h = Math.max(w, h);
+  return { ...frame, xMm: west ? r(frame.xMm + frame.wMm - w) : frame.xMm, yMm: north ? r(frame.yMm + frame.hMm - h) : frame.yMm, wMm: w, hMm: h };
+}
+
+/**
+ * The stored range of an axis after a zoom into a rectangle. `nearMm` is the rectangle's edge at the start of the
+ * axis (left for X, bottom for Y), `farMm` the other; `invert` turns a canvas position into an axis value. The axis
+ * keeps the direction it is shown in: a range typed high to low stays high to low, and with `reversed` (which flips
+ * the stored range when drawing) the stored range is flipped as well.
+ */
+export function zoomedRange(invert: (mm: number) => number, nearMm: number, farMm: number, reversed: boolean): { from: number; to: number } {
+  const a = invert(nearMm);
+  const b = invert(farMm);
+  return reversed ? { from: b, to: a } : { from: a, to: b };
+}
+
+/**
+ * ⌘-scroll and pinch zoom: steps are multiplied up without rounding, so that many small trackpad steps add up.
+ * `acc` is the unrounded zoom of the previous step; it is used while the stored (rounded) zoom is still the one that
+ * step produced, otherwise the stored zoom is the start. Returns the new unrounded zoom and the rounded one to store.
+ */
+export function wheelZoom(acc: number | null, stored: number, factor: number, min: number, max: number): { acc: number; zoom: number } {
+  const round = (z: number) => Number(z.toFixed(2));
+  const start = acc !== null && round(acc) === stored ? acc : stored;
+  const next = Math.max(min, Math.min(max, start * factor));
+  return { acc: next, zoom: round(next) };
+}

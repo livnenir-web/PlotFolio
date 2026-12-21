@@ -2,9 +2,8 @@
 // an empty sheet, open a project), the recent projects (Mac app) and the bundled samples with a small picture.
 
 import { useEffect, useState } from "react";
-import { create } from "zustand";
 import { useStore } from "../model/store";
-import { useDialogs } from "./dialogs";
+import { putAwayStart, useDialogs } from "./dialogs";
 import { Icon } from "../ui/Icon";
 import { isTauri } from "../io/platform";
 import { importViaDialog } from "../io/importFiles";
@@ -16,17 +15,15 @@ import { GraphSvg } from "../graph/render/GraphSvg";
 import { keyHint } from "./shortcuts";
 import { formatKeys } from "./menuModel";
 
-/** The start screen is put away for the project loaded as number `seq`; a new or opened project shows it again. */
-const useStart = create<{ dismissedSeq: number | null; dismiss: (seq: number) => void }>((set) => ({
-  dismissedSeq: null,
-  dismiss: (dismissedSeq) => set({ dismissedSeq }),
-}));
-
-/** True while the project is untouched (no file, no graph, no data) and the start screen has not been put away. */
+/**
+ * True while the project is untouched (no file, no graph, no data) and the start screen has not been put away. It is
+ * put away for the project loaded as number `loadSeq` (`putAwayStart` in dialogs.ts); a new or opened project shows
+ * it again.
+ */
 export function useShowStart(): boolean {
   const empty = useStore((s) => !s.filePath && s.project.graphs.length === 0 && !s.project.sheets.some((sh) => sh.columns.some((c) => c.values.length > 0 || c.formula)));
   const seq = useStore((s) => s.loadSeq);
-  const dismissedSeq = useStart((s) => s.dismissedSeq);
+  const dismissedSeq = useDialogs((s) => s.startDismissedSeq);
   return empty && dismissedSeq !== seq;
 }
 
@@ -48,7 +45,6 @@ const fileName = (path: string) => path.split(/[\\/]/).pop()!.replace(/\.plotpro
 const folderName = (path: string) => path.split(/[\\/]/).slice(-2, -1)[0] ?? "";
 
 export function StartScreen() {
-  const seq = useStore((s) => s.loadSeq);
   const [samples, setSamples] = useState<{ file: string; name: string }[]>([]);
   const recent = isTauri() ? recentFiles().slice(0, 6) : [];
   useEffect(() => {
@@ -81,7 +77,7 @@ export function StartScreen() {
             <Icon name="copy" size={22} />
             <span>Paste data</span>
           </button>
-          <button className="start-tile" onClick={() => useStart.getState().dismiss(seq)} title="Type the numbers in yourself">
+          <button className="start-tile" onClick={putAwayStart} title="Type the numbers in yourself">
             <Icon name="table" size={22} />
             <span>Empty sheet</span>
           </button>

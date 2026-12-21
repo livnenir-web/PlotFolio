@@ -105,14 +105,16 @@ export function heatmapImage(ll: LayerLayout, plot: Plot, mapper: ColorMapper, m
   // axes, but not on the layer's position: moving a layer reuses it
   const fx = (v: number) => ((v - f.xMm) / f.wMm).toFixed(5);
   const fy = (v: number) => ((v - f.yMm) / f.hMm).toFixed(5);
-  const key = [plot.id, matrixId(m), method, cm.name, cm.reverse, mapper.min, mapper.max, mapper.log, scaleKey(xs), scaleKey(ys), w, h, fx(x0), fx(x1), fy(y0), fy(y1)].join("|");
+  const custom = cm.name === "custom" ? JSON.stringify(cm.custom ?? null) : "";
+  const key = [plot.id, matrixId(m), method, cm.name, custom, cm.reverse, mapper.min, mapper.max, mapper.log, mapper.discrete, scaleKey(xs), scaleKey(ys), w, h, fx(x0), fx(x1), fy(y0), fy(y1)].join("|");
   const hit = cache.get(key);
   if (hit !== undefined) return hit ? { ...hit, x: x0, y: y0, width: x1 - x0, height: y1 - y0 } : null;
 
-  // color lookup table over the mapper range
+  const bands = mapper.discrete;
+  // color lookup table over the mapper range (a custom gradient with its own stops)
   const lut = new Uint8ClampedArray(256 * 3);
   for (let i = 0; i < 256; i++) {
-    const hex = colorAt(cm.name, i / 255, cm.reverse);
+    const hex = colorAt(cm.name, i / 255, cm.reverse, cm.custom);
     lut[i * 3] = parseInt(hex.slice(1, 3), 16);
     lut[i * 3 + 1] = parseInt(hex.slice(3, 5), 16);
     lut[i * 3 + 2] = parseInt(hex.slice(5, 7), 16);
@@ -188,8 +190,10 @@ export function heatmapImage(ll: LayerLayout, plot: Plot, mapper: ColorMapper, m
       if (colGap[i]) continue;
       const z = sample(colX[i], y);
       if (!Number.isFinite(z)) continue;
-      const t = mapper.t(z);
+      let t = mapper.t(z);
       if (!Number.isFinite(t)) continue;
+      // color bands (Levels): every value in a band gets the band's central color, as in the unsmoothed map
+      if (bands) t = (Math.min(bands - 1, Math.max(0, Math.floor(t * bands))) + 0.5) / bands;
       const k = Math.max(0, Math.min(255, Math.round(t * 255))) * 3;
       const o = (j * w + i) * 4;
       data[o] = lut[k];

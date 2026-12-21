@@ -19,15 +19,37 @@ export interface FitFunctionDef {
   basis?: (x: number) => number[];
 }
 
+/** Smallest and largest value with their indices, by a loop (spreading a large array into Math.min throws). */
+export function extent(v: number[]): { min: number; max: number; iMin: number; iMax: number } {
+  let min = Infinity;
+  let max = -Infinity;
+  let iMin = -1;
+  let iMax = -1;
+  for (let i = 0; i < v.length; i++) {
+    const a = v[i];
+    if (a < min) {
+      min = a;
+      iMin = i;
+    }
+    if (a > max) {
+      max = a;
+      iMax = i;
+    }
+  }
+  return { min, max, iMin, iMax };
+}
+
 function stats(x: number[], y: number[]) {
   const n = x.length;
-  const xmin = Math.min(...x);
-  const xmax = Math.max(...x);
-  const ymin = Math.min(...y);
-  const ymax = Math.max(...y);
+  const ex = extent(x);
+  const ey = extent(y);
+  const xmin = ex.min;
+  const xmax = ex.max;
+  const ymin = ey.min;
+  const ymax = ey.max;
   const ymean = y.reduce((a, b) => a + b, 0) / n;
-  const iMax = y.indexOf(ymax);
-  const iMin = y.indexOf(ymin);
+  const iMax = ey.iMax;
+  const iMin = ey.iMin;
   return { n, xmin, xmax, ymin, ymax, ymean, iMax, iMin, xspan: xmax - xmin || 1 };
 }
 
@@ -68,7 +90,8 @@ function peakGuess(x: number[], y: number[]): { base: number; idx: number; heigh
   while (l > 0 && above(y[l])) l--;
   while (r < y.length - 1 && above(y[r])) r++;
   let fwhm = Math.abs(x[r] - x[l]);
-  const span = Math.max(...x) - Math.min(...x) || 1;
+  const ex = extent(x);
+  const span = ex.max - ex.min || 1;
   if (!(fwhm > 0) || fwhm > span) fwhm = span / 5;
   return { base, idx, height, fwhm };
 }

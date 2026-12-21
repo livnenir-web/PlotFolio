@@ -108,6 +108,34 @@ fn deliver_open(app: &tauri::AppHandle, paths: Vec<String>) {
     }
 }
 
+/// Put a PNG on the system clipboard. The page cannot do this itself in the Mac app: WebKit allows writing an image
+/// only during the click, and rendering the PNG takes longer than that (and the menu bar gives no click at all).
+/// The PNG comes as the raw request body, as rendered, so its DPI travels with it.
+#[tauri::command]
+fn copy_png(request: tauri::ipc::Request) -> Result<(), String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("no image data".into());
+    };
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::{NSPasteboard, NSPasteboardTypePNG};
+        use objc2_foundation::NSData;
+        let pb = NSPasteboard::generalPasteboard();
+        pb.clearContents();
+        let data = NSData::with_bytes(bytes);
+        if pb.setData_forType(Some(&data), unsafe { NSPasteboardTypePNG }) {
+            Ok(())
+        } else {
+            Err("the clipboard did not take the image".into())
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = bytes;
+        Err("not available on this system".into())
+    }
+}
+
 /// Tell macOS about a document so it appears under "Recent" in the Dock menu and Finder.
 #[cfg(target_os = "macos")]
 fn note_recent(path: String) {
@@ -240,7 +268,7 @@ pub fn run() {
         .plugin(tauri_plugin_drag::init())
         .manage(PendingOpen(std::sync::Mutex::new(Vec::new())))
         .manage(OpenFiles(std::sync::Mutex::new(std::collections::HashMap::new())))
-        .invoke_handler(tauri::generate_handler![force_quit, set_recent_files, take_pending_open, set_window_file, window_for_file, note_recent_document, set_menu_accelerators])
+        .invoke_handler(tauri::generate_handler![force_quit, copy_png, set_recent_files, take_pending_open, set_window_file, window_for_file, note_recent_document, set_menu_accelerators])
         .setup(|app| {
             // A project named on the command line: on Windows, the file that was double-clicked to start the app.
             // The first window exists by now but its page has not loaded, so an event would be lost: the files

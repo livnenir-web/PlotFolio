@@ -5,6 +5,7 @@ import { columnLetter } from "../../model/defaults";
 import { Row, SelectField, Segmented } from "../../ui/Fields";
 import { DESIGNATION_LABEL } from "../../sheet/SheetView";
 import { defaultMatrixSource } from "../matrix";
+import type { SourceColumnKey } from "./edits";
 
 function colOptions(sheetId: string): { value: string; label: string }[] {
   const sheet = useStore.getState().project.sheets.find((s) => s.id === sheetId);
@@ -30,6 +31,13 @@ export const PLOT_TYPE_OPTIONS: { value: PlotType; label: string }[] = [
 
 export const isMatrixType = (t: PlotType) => t === "heatmap" || t === "contour" || t === "surface3d";
 
+/**
+ * What one pick in the source fields changed: another sheet, or one column. The plot inspector applies only that to
+ * each selected plot, so plots edited together keep the columns they read (a new X does not give them all the Y of the
+ * plot on show).
+ */
+export type SourceChange = { kind: "sheet"; sheetId: string } | { kind: "column"; key: SourceColumnKey; colId: string | null } | { kind: "matrixMode"; mode: "block" | "xyz" };
+
 /** Sheet / X / Y / Z / error pickers shared by the "Add plot" block and the plot source editor. */
 export function PlotSourceFields({
   source,
@@ -39,7 +47,8 @@ export function PlotSourceFields({
   onType,
 }: {
   source: PlotSource;
-  onChange: (s: PlotSource) => void;
+  /** `next`: the whole source as shown here; `change`: only what this pick changed */
+  onChange: (next: PlotSource, change: SourceChange) => void;
   showType?: boolean;
   type?: PlotType;
   onType?: (t: PlotType) => void;
@@ -61,7 +70,7 @@ export function PlotSourceFields({
             const sh = sheets.find((s) => s.id === sheetId);
             const x = sh?.columns.find((c) => c.designation === "X");
             const y = sh?.columns.find((c) => c.designation === "Y") ?? sh?.columns[1] ?? sh?.columns[0];
-            onChange({ sheetId, xColId: x?.id ?? null, yColId: y?.id ?? "", yErrColId: null, xErrColId: null, zColId: null, matrix: sh && matrix ? { ...defaultMatrixSource(sh), mode: source.matrix?.mode ?? "block" } : undefined });
+            onChange({ sheetId, xColId: x?.id ?? null, yColId: y?.id ?? "", yErrColId: null, xErrColId: null, zColId: null, matrix: sh && matrix ? { ...defaultMatrixSource(sh), mode: source.matrix?.mode ?? "block" } : undefined }, { kind: "sheet", sheetId });
           }}
         />
       </Row>
@@ -80,7 +89,7 @@ export function PlotSourceFields({
             ]}
             onChange={(v) => {
               const sh = sheets.find((s) => s.id === source.sheetId);
-              onChange({ ...source, matrix: { ...(source.matrix ?? (sh ? defaultMatrixSource(sh) : { mode: "block" })), mode: v as "block" | "xyz" } });
+              onChange({ ...source, matrix: { ...(source.matrix ?? (sh ? defaultMatrixSource(sh) : { mode: "block" })), mode: v as "block" | "xyz" } }, { kind: "matrixMode", mode: v as "block" | "xyz" });
             }}
           />
         </Row>
@@ -88,27 +97,27 @@ export function PlotSourceFields({
       {matrix && !xyz && <div className="note" title="Adjust the block in the plot's inspector afterwards (Data ▸ Matrix data).">All Y columns of the sheet form the Z grid (rows = Y, columns = X).</div>}
       {(!matrix || xyz) && !isHist && (
         <Row label="X">
-          <SelectField value={source.xColId ?? ""} options={[{ value: "", label: "Row index" }, ...cols]} onChange={(v) => onChange({ ...source, xColId: v || null })} />
+          <SelectField value={source.xColId ?? ""} options={[{ value: "", label: "Row index" }, ...cols]} onChange={(v) => onChange({ ...source, xColId: v || null }, { kind: "column", key: "xColId", colId: v || null })} />
         </Row>
       )}
       {(!matrix || xyz) && (
         <Row label={isHist ? "Data" : "Y"}>
-          <SelectField value={source.yColId} options={cols.length ? cols : [{ value: "", label: "(no columns)" }]} onChange={(v) => onChange({ ...source, yColId: v })} />
+          <SelectField value={source.yColId} options={cols.length ? cols : [{ value: "", label: "(no columns)" }]} onChange={(v) => onChange({ ...source, yColId: v }, { kind: "column", key: "yColId", colId: v })} />
         </Row>
       )}
       {(xyz || t === "scatter3d") && (
         <Row label="Z">
-          <SelectField value={source.zColId ?? ""} options={[none, ...cols]} onChange={(v) => onChange({ ...source, zColId: v || null })} />
+          <SelectField value={source.zColId ?? ""} options={[none, ...cols]} onChange={(v) => onChange({ ...source, zColId: v || null }, { kind: "column", key: "zColId", colId: v || null })} />
         </Row>
       )}
       {!matrix && !isHist && t !== "scatter3d" && (
         <>
           <Row label="Y error">
-            <SelectField value={source.yErrColId ?? ""} options={[none, ...cols]} onChange={(v) => onChange({ ...source, yErrColId: v || null })} />
+            <SelectField value={source.yErrColId ?? ""} options={[none, ...cols]} onChange={(v) => onChange({ ...source, yErrColId: v || null }, { kind: "column", key: "yErrColId", colId: v || null })} />
           </Row>
           {t !== "bar" && (
             <Row label="X error">
-              <SelectField value={source.xErrColId ?? ""} options={[none, ...cols]} onChange={(v) => onChange({ ...source, xErrColId: v || null })} />
+              <SelectField value={source.xErrColId ?? ""} options={[none, ...cols]} onChange={(v) => onChange({ ...source, xErrColId: v || null }, { kind: "column", key: "xErrColId", colId: v || null })} />
             </Row>
           )}
         </>
@@ -148,7 +157,7 @@ export function AddPlotBlock({ graphId, layerId }: { graphId: string; layerId: s
   };
   return (
     <>
-      <PlotSourceFields source={source} onChange={setSource} showType type={type} onType={setType} />
+      <PlotSourceFields source={source} onChange={(next) => setSource(next)} showType type={type} onType={setType} />
       {layer?.view3d && !(type === "surface3d" || type === "scatter3d") && <div className="note">This is a 3D layer: choose a 3D surface or 3D scatter.</div>}
       <Row label="">
         <button className="btn small primary" disabled={!ready} onClick={add}>

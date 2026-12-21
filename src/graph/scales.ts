@@ -32,6 +32,9 @@ export interface AxisScale {
   tickInfo: (v: number) => { scale: ScaleKind; step: number };
   /** Labels given explicitly for custom ticks, by value. */
   customLabels?: Map<number, string>;
+  /** Values of the custom ticks (labelled or not), and whether they replace the regular ones. */
+  customValues?: Set<number>;
+  customReplace?: boolean;
 }
 
 const tf = (scale: ScaleKind) => {
@@ -83,6 +86,18 @@ export function buildScale(axis: Axis, range: [number, number], dataExtent: [num
     const from = 0.5;
     const to = n + 0.5;
     const map = (v: number) => (Number.isFinite(v) ? r0 + ((v - from) / (to - from)) * (r1 - r0) : null);
+    let major = Array.from({ length: n }, (_, i) => i + 1);
+    // custom ticks also work here: category k sits at k (1, 2, …), so 1=MG1655 renames the first category
+    const custom = (axis.customTicks ?? []).filter((t) => Number.isFinite(t.value) && t.value >= from && t.value <= to);
+    let customLabels: Map<number, string> | undefined;
+    let customValues: Set<number> | undefined;
+    if (custom.length) {
+      customLabels = new Map();
+      customValues = new Set(custom.map((t) => t.value));
+      for (const t of custom) if (t.label != null && t.label !== "") customLabels.set(t.value, t.label);
+      const values = custom.map((t) => t.value);
+      major = axis.customTicksMode === "replace" ? [...new Set(values)].sort((a, b) => a - b) : [...new Set([...major, ...values])].sort((a, b) => a - b);
+    }
     return {
       from,
       to,
@@ -91,11 +106,14 @@ export function buildScale(axis: Axis, range: [number, number], dataExtent: [num
       categories,
       segments: [{ from, to, r0, r1, scale: "linear", step: 1 }],
       gaps: [],
-      major: Array.from({ length: n }, (_, i) => i + 1),
+      major,
       minor: [],
       map,
       invert: (r) => from + ((r - r0) / (r1 - r0 || 1e-12)) * (to - from),
       tickInfo: () => ({ scale: "linear", step: 1 }),
+      customLabels,
+      customValues,
+      customReplace: customValues ? axis.customTicksMode === "replace" : undefined,
     };
   }
   const { from, to, step } = axisDomain(axis, dataExtent);
@@ -117,7 +135,7 @@ export function buildScale(axis: Axis, range: [number, number], dataExtent: [num
   const usable = Math.max(1e-6, totalRange - totalGap);
 
   // domain pieces, each with its own scale kind and tick settings
-  const pieces: { from: number; to: number; scale: ScaleKind; step: number; minor: number }[] = [];
+  const pieces: { from: number; to: number; scale: ScaleKind; step: number; minor: number; logStep: number | null }[] = [];
   let cursor = lo;
   const pushPiece = (pf: number, pt: number, b: (typeof breaks)[number] | null) => {
     let sc: ScaleKind = b ? (b.after?.scale ?? axis.scale) : axis.scale;
@@ -129,7 +147,10 @@ export function buildScale(axis: Axis, range: [number, number], dataExtent: [num
     else if (axis.majorStep && axis.majorStep > 0) st = axis.majorStep; // an explicit axis step applies to every linear segment
     else st = niceStep(Math.abs(pt - pf));
     const minor = b && b.after?.minorCount != null ? Math.max(0, Math.round(b.after.minorCount)) : isLogScale(sc) !== isLogScale(axis.scale) ? (sc === "log" ? 8 : 1) : axis.minorCount;
-    pieces.push({ from: pf, to: pt, scale: sc, step: st, minor });
+    // on a log segment a typed major step counts in powers of the base
+    const own = isLogScale(axis.scale) ? axis.majorStep : null;
+    const logStep = isLogScale(sc) ? ((b ? b.after?.majorStep : null) ?? own ?? null) : null;
+    pieces.push({ from: pf, to: pt, scale: sc, step: st, minor, logStep });
   };
   breaks.forEach((b, i) => {
     pushPiece(cursor, b.from, i === 0 ? null : breaks[i - 1]);
@@ -208,7 +229,7 @@ export function buildScale(axis: Axis, range: [number, number], dataExtent: [num
   let minor: number[] = [];
   pieces.forEach((p) => {
     if (isLogScale(p.scale)) {
-      const lt = logTicks(p.from, p.to, logBase(p.scale), p.minor);
+      const lt = logTicks(p.from, p.to, logBase(p.scale), p.minor, p.logStep);
       major.push(...lt.major);
       minor.push(...lt.minor);
     } else {
@@ -222,9 +243,13 @@ export function buildScale(axis: Axis, range: [number, number], dataExtent: [num
 
   // ticks at user-given values: added to the regular ones, or replacing them
   let customLabels: Map<number, string> | undefined;
-  const custom = (axis.customTicks ?? []).filter((t) => Number.isFinite(t.value) && t.value >= lo - 1e-9 && t.value <= hi + 1e-9 && (!isLogScale(axis.scale) || t.value > 0));
+  let customValues: Set<number> | undefined;
+  // a tick a hair outside the range (float noise) still counts; the tolerance follows the range, so tiny ranges work
+  const tol = (hi - lo) * 1e-9;
+  const custom = (axis.customTicks ?? []).filter((t) => Number.isFinite(t.value) && t.value >= lo - tol && t.value <= hi + tol && (!isLogScale(axis.scale) || t.value > 0));
   if (custom.length) {
     customLabels = new Map();
+    customValues = new Set(custom.map((t) => t.value));
     for (const t of custom) if (t.label != null && t.label !== "") customLabels.set(t.value, t.label);
     const values = custom.map((t) => t.value);
     if (axis.customTicksMode === "replace") {
@@ -241,5 +266,5 @@ export function buildScale(axis: Axis, range: [number, number], dataExtent: [num
     return { scale: seg.scale, step: seg.step };
   };
 
-  return { from, to, step, scale: axis.scale, segments, gaps, major, minor, map, invert, tickInfo, customLabels };
+  return { from, to, step, scale: axis.scale, segments, gaps, major, minor, map, invert, tickInfo, customLabels, customValues, customReplace: customValues ? axis.customTicksMode === "replace" : undefined };
 }

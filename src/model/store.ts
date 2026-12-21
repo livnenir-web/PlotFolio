@@ -19,13 +19,15 @@ import {
 } from "./defaults";
 import type { PlotSource, PlotType, Shape, ShapeKind } from "./types";
 import { defaultMatrixSource } from "../graph/matrix";
-import { recalculateSheet, sheetRowCount } from "../formula/engine";
+import { recalculateSheet, remapFormulaReferences, sheetRowCount } from "../formula/engine";
 import { stepPlot, stepPlots, tidyGroups } from "./plotGroups";
 import { moveItems, stepItems } from "../ui/reorder";
 import { dropOrphanBrackets } from "./brackets";
-import { renewPlotIds } from "./figure";
+import { remapGraphRefs, renewPlotIds } from "./figure";
 import { excludeRows, includeRows, type ExcludeResult } from "./exclude";
 import { CANVAS_MARGIN_MM, layoutGraph } from "../graph/layout";
+import { escapeMarkup } from "./markupEscape";
+import { produce } from "immer";
 
 export interface CellEdit {
   col: number;
@@ -218,8 +220,19 @@ function tidy(g: Graph): void {
   dropOrphanBrackets(g);
 }
 
+/** The name of a column as plain text (sheet headers, menus, dialogs): its long name, else its letter. */
 export function columnDisplayName(col: Column, index: number): string {
   return col.longName.trim() || columnLetter(index);
+}
+
+/** The name of a column for a markup field (plot name, legend entry): `peak_height` stays as typed, no subscript. */
+export function columnPlotName(col: Column, index: number): string {
+  return escapeMarkup(columnDisplayName(col, index));
+}
+
+/** A folder id that exists in the project, else null (the project root). */
+function liveFolder(p: Project, id: string | null | undefined): string | null {
+  return id && (p.folders ?? []).some((f) => f.id === id) ? id : null;
 }
 
 export const useStore = create<AppState>()(
@@ -257,7 +270,9 @@ export const useStore = create<AppState>()(
           multi: [],
         },
 
-        resetProject: (p) =>
+        // a new or opened project starts with an empty history: undo never goes back to the project it replaced
+        resetProject: (p) => {
+          endEdit();
           set((s) => {
             const proj = p ?? newProject();
             s.project = proj;
@@ -269,12 +284,17 @@ export const useStore = create<AppState>()(
             s.ui.openTabs = first ? [{ kind: "sheet", id: first.id }] : [];
             s.ui.activeTab = first ? { kind: "sheet", id: first.id } : null;
             s.ui.selection = { kind: "none" };
-          }),
+            s.ui.multi = [];
+            s.ui.currentFolderId = null;
+          });
+          clearHistory();
+        },
         captureView: () => {
           const u = get().ui;
           return { openTabs: u.openTabs, activeTab: u.activeTab, zoom: u.zoom, currentFolderId: u.currentFolderId };
         },
-        loadProject: (p, path, view) =>
+        loadProject: (p, path, view) => {
+          endEdit();
           set((s) => {
             s.project = p;
             s.filePath = path;
@@ -294,7 +314,10 @@ export const useStore = create<AppState>()(
             s.ui.zoom = view?.zoom ? Object.fromEntries(Object.entries(view.zoom).filter(([id]) => p.graphs.some((g) => g.id === id))) : {};
             s.ui.currentFolderId = view?.currentFolderId && p.folders.some((f) => f.id === view.currentFolderId) ? view.currentFolderId : null;
             s.ui.selection = { kind: "none" };
-          }),
+            s.ui.multi = [];
+          });
+          clearHistory();
+        },
         markSaved: (path) => {
           set((s) => {
             s.filePath = path;
@@ -302,7 +325,11 @@ export const useStore = create<AppState>()(
           });
           useStore.setState((s) => ({ savedRef: s.project }));
         },
-        setProjectName: (name) => mutate((p) => void (p.name = name)),
+        // the name comes from the file: it is no edit of its own (no undo step, not "Edited"), and undo keeps it
+        setProjectName: (name) => {
+          if (get().project.name === name) return;
+          rewriteEverywhere((p) => (p.name === name ? p : { ...p, name }), true);
+        },
 
         openTab: (tab) => {
           endEdit();
@@ -311,6 +338,7 @@ export const useStore = create<AppState>()(
             s.ui.activeTab = tab;
             if (tab.kind === "graph") s.ui.selection = { kind: "canvas", graphId: tab.id };
             else s.ui.selection = { kind: "none" };
+            s.ui.multi = [];
           });
         },
         closeTab: (tab) => {
@@ -323,6 +351,7 @@ export const useStore = create<AppState>()(
               const next = s.ui.openTabs[Math.min(idx, s.ui.openTabs.length - 1)] ?? null;
               s.ui.activeTab = next;
               s.ui.selection = next?.kind === "graph" ? { kind: "canvas", graphId: next.id } : { kind: "none" };
+              s.ui.multi = [];
             }
           });
         },
@@ -340,6 +369,7 @@ export const useStore = create<AppState>()(
           set((s) => {
             s.ui.activeTab = tab;
             s.ui.selection = tab?.kind === "graph" ? { kind: "canvas", graphId: tab.id } : { kind: "none" };
+            s.ui.multi = [];
           });
         },
         // a field that is still being edited is finished first, so its value goes to the object it belongs to
@@ -381,7 +411,9 @@ export const useStore = create<AppState>()(
           const id = uid();
           mutate((p) => {
             p.folders = p.folders ?? [];
-            p.folders.push({ id, name: uniqueName(name ?? "Folder 1", p.folders.filter((f) => f.parentId === parentId).map((f) => f.name)), parentId });
+            // a parent that is gone (undo) puts the folder at the root, where it can be seen
+            const parent = liveFolder(p, parentId);
+            p.folders.push({ id, name: uniqueName(name ?? "Folder 1", p.folders.filter((f) => f.parentId === parent).map((f) => f.name)), parentId: parent });
           });
           set((s) => void (s.ui.currentFolderId = id));
           return id;
@@ -398,24 +430,27 @@ export const useStore = create<AppState>()(
             p.folders = p.folders.filter((x) => x.id !== id);
             if (s.ui.currentFolderId === id) s.ui.currentFolderId = parent;
           }),
-        toggleFolder: (id) =>
-          set((s) => {
-            const f = s.project.folders.find((x) => x.id === id);
-            if (f) f.collapsed = !f.collapsed;
-          }),
-        setAllFoldersCollapsed: (collapsed, parentId) =>
-          set((s) => {
-            const under = new Set<string>();
-            if (parentId != null) {
-              under.add(parentId);
-              let grew = true;
-              while (grew) {
-                grew = false;
-                for (const f of s.project.folders) if (f.parentId && under.has(f.parentId) && !under.has(f.id)) (under.add(f.id), (grew = true));
-              }
+        // folding is a view of the project list: no undo step, not an unsaved change, and undo leaves it as it is
+        toggleFolder: (id) => {
+          const f = get().project.folders.find((x) => x.id === id);
+          if (!f) return;
+          const collapsed = !f.collapsed;
+          rewriteEverywhere((p) => (p.folders.some((x) => x.id === id) ? produce(p, (d) => void d.folders.forEach((x) => x.id === id && (x.collapsed = collapsed))) : p), true);
+        },
+        setAllFoldersCollapsed: (collapsed, parentId) => {
+          const under = new Set<string>();
+          const folders = get().project.folders;
+          if (parentId != null) {
+            under.add(parentId);
+            let grew = true;
+            while (grew) {
+              grew = false;
+              for (const f of folders) if (f.parentId && under.has(f.parentId) && !under.has(f.id)) (under.add(f.id), (grew = true));
             }
-            for (const f of s.project.folders) if (parentId == null || under.has(f.id)) f.collapsed = collapsed;
-          }),
+          }
+          const hit = (fid: string) => parentId == null || under.has(fid);
+          rewriteEverywhere((p) => (p.folders.some((f) => hit(f.id) && !!f.collapsed !== collapsed) ? produce(p, (d) => void d.folders.forEach((f) => hit(f.id) && (f.collapsed = collapsed))) : p), true);
+        },
         moveToFolder: (item, folderId) =>
           mutate((p) => {
             if (item.kind === "sheet") {
@@ -465,7 +500,7 @@ export const useStore = create<AppState>()(
 
         addSheet: (name) => {
           const sheet = newSheet(uniqueName(name ?? "Sheet 1", get().project.sheets.map((s) => s.name)));
-          sheet.folderId = get().ui.currentFolderId;
+          sheet.folderId = liveFolder(get().project, get().ui.currentFolderId);
           mutate((p) => void p.sheets.push(sheet));
           get().openTab({ kind: "sheet", id: sheet.id });
           return sheet.id;
@@ -473,7 +508,7 @@ export const useStore = create<AppState>()(
         addSheetObject: (sheet) => {
           mutate((p, s) => {
             sheet.name = uniqueName(sheet.name, p.sheets.map((x) => x.name));
-            if (sheet.folderId === undefined) sheet.folderId = s.ui.currentFolderId;
+            sheet.folderId = liveFolder(p, sheet.folderId === undefined ? s.ui.currentFolderId : sheet.folderId);
             recalculateSheet(sheet);
             p.sheets.push(sheet);
           });
@@ -527,7 +562,12 @@ export const useStore = create<AppState>()(
           mutateSheet(sheetId, (sh) => {
             const c = newColumn(designation);
             if (at === undefined || at >= sh.columns.length) sh.columns.push(c);
-            else sh.columns.splice(at, 0, c);
+            else {
+              // formulas keep reading the same columns (A*10 becomes B*10 when a column goes in before A)
+              const before = sh.columns.slice();
+              sh.columns.splice(at, 0, c);
+              remapFormulaReferences(before, sh.columns);
+            }
           }),
         appendColumns: (sheetId, columns) =>
           mutateSheet(sheetId, (sh) => {
@@ -540,20 +580,26 @@ export const useStore = create<AppState>()(
         deleteColumns: (sheetId, indices) =>
           mutateSheet(sheetId, (sh) => {
             const del = new Set(indices);
+            const before = sh.columns;
             sh.columns = sh.columns.filter((_, i) => !del.has(i));
             if (sh.columns.length === 0) sh.columns.push(newColumn("X"));
+            // references follow their columns; one to a deleted column makes its formula report that
+            remapFormulaReferences(before, sh.columns);
           }),
         duplicateColumn: (sheetId, index) =>
           mutateSheet(sheetId, (sh) => {
             const src = sh.columns[index];
             if (!src) return;
+            const before = sh.columns.slice();
             const copy = clone(src);
             copy.id = uid();
             if (copy.longName) copy.longName += " copy";
             sh.columns.splice(index + 1, 0, copy);
+            remapFormulaReferences(before, sh.columns);
           }),
         duplicateColumns: (sheetId, indices) =>
           mutateSheet(sheetId, (sh) => {
+            const before = sh.columns.slice();
             // from the last one, so the places of the earlier ones stay valid
             for (const index of [...new Set(indices)].sort((a, b) => b - a)) {
               const src = sh.columns[index];
@@ -563,22 +609,31 @@ export const useStore = create<AppState>()(
               if (copy.longName) copy.longName += " copy";
               sh.columns.splice(index + 1, 0, copy);
             }
+            remapFormulaReferences(before, sh.columns);
           }),
         moveColumn: (sheetId, from, to) =>
           mutateSheet(sheetId, (sh) => {
+            const before = sh.columns.slice();
             const [c] = sh.columns.splice(from, 1);
             sh.columns.splice(to, 0, c);
+            remapFormulaReferences(before, sh.columns);
           }),
         moveColumns: (sheetId, from, to, indices) =>
           mutateSheet(sheetId, (sh) => {
             const picked = new Set(indices);
+            const before = sh.columns;
             sh.columns = moveItems(sh.columns, from, to, (_c, i) => picked.has(i));
+            remapFormulaReferences(before, sh.columns);
           }),
-        setColumnWidth: (sheetId, index, widthPx) =>
-          set((s) => {
-            const c = sheetOf(s.project, sheetId).columns[index];
-            if (c) c.widthPx = widthPx;
-          }),
+        // a column width is kept with the project (so it counts as a change) but is no undo step, and undo leaves it
+        setColumnWidth: (sheetId, index, widthPx) => {
+          const colId = get().project.sheets.find((x) => x.id === sheetId)?.columns[index]?.id;
+          if (!colId) return;
+          rewriteEverywhere((p) => {
+            const c = p.sheets.find((x) => x.id === sheetId)?.columns.find((x) => x.id === colId);
+            return !c || c.widthPx === widthPx ? p : produce(p, (d) => void (d.sheets.find((x) => x.id === sheetId)!.columns.find((x) => x.id === colId)!.widthPx = widthPx));
+          }, false);
+        },
         updateColumn: (sheetId, colId, patch) =>
           mutateSheet(sheetId, (sh) => {
             const idx = sh.columns.findIndex((x) => x.id === colId);
@@ -639,7 +694,7 @@ export const useStore = create<AppState>()(
 
         addGraph: (name) => {
           const g = newGraph(get().project.defaults, uniqueName(name ?? "Graph 1", get().project.graphs.map((x) => x.name)));
-          g.folderId = get().ui.currentFolderId;
+          g.folderId = liveFolder(get().project, get().ui.currentFolderId);
           mutate((p) => void p.graphs.push(g));
           get().openTab({ kind: "graph", id: g.id });
           return g.id;
@@ -661,11 +716,18 @@ export const useStore = create<AppState>()(
           if (!src) return;
           const copy = clone(src);
           copy.id = uid();
+          const layerIds = new Map<string, string>();
+          const plotIds = new Map<string, string>();
           copy.layers.forEach((l) => {
-            l.id = uid();
-            renewPlotIds(l, uid);
+            const id = uid();
+            layerIds.set(l.id, id);
+            l.id = id;
+            for (const [a, b] of renewPlotIds(l, uid)) plotIds.set(a, b);
           });
+          // object groups, curve groups and the animation point at layers and plots by id: they follow
+          remapGraphRefs(copy, { layers: layerIds, plots: plotIds });
           copy.name = uniqueName(src.name + " copy", get().project.graphs.map((g) => g.name));
+          copy.folderId = liveFolder(get().project, copy.folderId);
           mutate((p) => void p.graphs.push(copy));
           get().openTab({ kind: "graph", id: copy.id });
         },
@@ -676,13 +738,18 @@ export const useStore = create<AppState>()(
           const picked = new Set(layerIds);
           const only = plotIds ? new Set(plotIds) : null;
           const layers: Layer[] = clone(src.layers.filter((l) => picked.has(l.id)));
+          const ids = { layers: new Map<string, string>(), plots: new Map<string, string>(), shapes: new Map<string, string>(), texts: new Map<string, string>() };
           for (const l of layers) {
             if (only) l.plots = l.plots.filter((pl) => only.has(pl.id));
+            const old = l.id;
             l.id = uid();
-            renewPlotIds(l, uid);
-            l.shapes?.forEach((sh) => (sh.id = uid()));
-            l.texts.forEach((t) => (t.id = uid()));
+            ids.layers.set(old, l.id);
+            for (const [a, b] of renewPlotIds(l, uid)) ids.plots.set(a, b);
+            l.shapes?.forEach((sh) => ids.shapes.set(`${old}:${sh.id}`, (sh.id = uid())));
+            l.texts.forEach((t) => ids.texts.set(`${old}:${t.id}`, (t.id = uid())));
           }
+          // object groups whose members all come along are kept, with the new ids
+          const objectGroups = (src.groups ?? []).filter((gr) => gr.members.every((m) => picked.has(m.split(":")[1])));
           const usedGroups = new Set(layers.flatMap((l) => l.plots.map((pl) => pl.groupId)));
           const groups = clone((src.plotGroups ?? []).filter((g) => usedGroups.has(g.id)));
           for (const g of groups) {
@@ -696,9 +763,11 @@ export const useStore = create<AppState>()(
             name: uniqueName(name, state.project.graphs.map((g) => g.name)),
             canvas: { ...src.canvas, autoHeight: true },
             layers,
-            folderId: src.folderId,
+            folderId: liveFolder(state.project, src.folderId),
             ...(groups.length ? { plotGroups: groups } : {}),
+            ...(objectGroups.length ? { groups: clone(objectGroups).map((gr) => ({ ...gr, id: uid() })) } : {}),
           };
+          remapGraphRefs(graph, ids);
           // move the content to the top-left corner and fit the canvas around it
           const box = layoutGraph(state.project, graph).content;
           if (Number.isFinite(box.x0) && Number.isFinite(box.y0) && box.x1 > box.x0) {
@@ -844,7 +913,7 @@ export const useStore = create<AppState>()(
           if (to) get().setSelection(to.plotId ? { kind: "plot", graphId, layerId: to.layerId, plotId: to.plotId } : { kind: "layer", graphId, layerId: to.layerId });
           return res;
         },
-        addFunctionPlot: (graphId, layerIdIn, expression, name) => {
+        addFunctionPlot: (graphId, layerIdIn, expression, name) => oneUndoStep(() => {
           const state = get();
           const layerId = layerIdIn === "new" ? state.addLayer(graphId) : layerIdIn;
           let plotId = "";
@@ -868,7 +937,7 @@ export const useStore = create<AppState>()(
           get().openTab({ kind: "graph", id: graphId });
           get().setSelection({ kind: "plot", graphId, layerId, plotId });
           return plotId;
-        },
+        }),
         addShape: (graphId, layerId, kind, x1, y1, x2, y2, extra) => {
           const sh = { ...newShape(kind, x1, y1, x2, y2), ...(kind === "bracket" ? { labelStyle: { ...get().project.defaults.tickLabel } } : {}), ...(extra ?? {}) };
           mutate((p) => {
@@ -914,7 +983,8 @@ export const useStore = create<AppState>()(
             const l = layerOf(graphOf(p, graphId), layerId);
             l.shapes = (l.shapes ?? []).filter((x) => x.id !== shapeId);
           }),
-        addPlot: (graphId, layerIdIn, type, source, name, apply) => {
+        // one undo step, also when a layer is made for the plot
+        addPlot: (graphId, layerIdIn, type, source, name, apply) => oneUndoStep(() => {
           const state = get();
           const d = state.project.defaults;
           const layerId = layerIdIn === "new" ? state.addLayer(graphId) : layerIdIn;
@@ -928,7 +998,8 @@ export const useStore = create<AppState>()(
             if (isMatrix && sheet && !src.matrix) src.matrix = defaultMatrixSource(sheet);
             const yIdx = sheet ? sheet.columns.findIndex((c) => c.id === src.yColId) : -1;
             const zIdx = sheet ? sheet.columns.findIndex((c) => c.id === src.zColId) : -1;
-            const label = name ?? (isMatrix ? (src.matrix?.mode === "xyz" && zIdx >= 0 ? columnDisplayName(sheet!.columns[zIdx], zIdx) : sheet?.name ?? "Matrix") : yIdx >= 0 ? columnDisplayName(sheet!.columns[yIdx], yIdx) : "Plot");
+            // names taken from the sheet are escaped: the plot name is markup, the column name is not
+            const label = name ?? (isMatrix ? (src.matrix?.mode === "xyz" && zIdx >= 0 ? columnPlotName(sheet!.columns[zIdx], zIdx) : sheet ? escapeMarkup(sheet.name) : "Matrix") : yIdx >= 0 ? columnPlotName(sheet!.columns[yIdx], yIdx) : "Plot");
             const plot = newPlot(d, l, src, label, type);
             apply?.(plot);
             plotId = plot.id;
@@ -966,8 +1037,9 @@ export const useStore = create<AppState>()(
           get().openTab({ kind: "graph", id: graphId });
           get().setSelection({ kind: "plot", graphId, layerId, plotId });
           return plotId;
-        },
-        plotColumns: (sheetId, yColIds, xColId, target, type = "scatter", apply) => {
+        }),
+        // one undo step: the new graph or layer and every plot in it
+        plotColumns: (sheetId, yColIds, xColId, target, type = "scatter", apply) => oneUndoStep(() => {
           const state = get();
           const d = state.project.defaults;
           const sheet = state.project.sheets.find((s) => s.id === sheetId);
@@ -996,14 +1068,14 @@ export const useStore = create<AppState>()(
               // yErr: the next column if designated yErr
               const next = sheet.columns[yIdx + 1];
               const yErrColId = next && next.designation === "yErr" ? next.id : null;
-              const plot = newPlot(d, l, { sheetId, xColId: xColId, yColId: yId, yErrColId }, columnDisplayName(yCol, yIdx), type);
+              const plot = newPlot(d, l, { sheetId, xColId: xColId, yColId: yId, yErrColId }, columnPlotName(yCol, yIdx), type);
               apply?.(plot);
               l.plots.push(plot);
               l.nextColorIndex++;
               if (l.plots.length === 1) {
                 if (type === "histogram") {
                   // several columns share the axis: name it after what they hold, not after the first of them
-                  l.axes.x.title = yColIds.length > 1 ? (yCol.units ? `Value (${yCol.units})` : "Value") : axisTitleFor(yCol, yIdx);
+                  l.axes.x.title = yColIds.length > 1 ? (yCol.units.trim() ? `Value (${yCol.units.trim()})` : "Value") : axisTitleFor(yCol, yIdx);
                   l.axes.y.title = plot.histogram?.display === "cdf" ? "Cumulative fraction" : "Count";
                   // cumulative curves end in the top-right corner: the legend goes to the bottom right, which they leave free
                   if (plot.histogram?.display === "cdf") Object.assign(l.legend, { xMm: Math.round(l.frame.wMm * 0.5), yMm: Math.round((l.frame.hMm - 2.5 - 3.4 * yColIds.length) * 2) / 2 });
@@ -1017,7 +1089,7 @@ export const useStore = create<AppState>()(
           get().openTab({ kind: "graph", id: graphId });
           get().setSelection({ kind: "layer", graphId, layerId: layerId! });
           return graphId;
-        },
+        }),
       };
     }),
     {
@@ -1036,8 +1108,9 @@ function reorder<T>(arr: T[], i: number, delta: 1 | -1 | "front" | "back"): void
   arr.splice(j, 0, item);
 }
 
+/** Axis title for a column: its name as typed (escaped for the markup), then its units, which are markup themselves (`cm^-2`). */
 export function axisTitleFor(col: Column, idx: number): string {
-  const name = columnDisplayName(col, idx);
+  const name = columnPlotName(col, idx);
   return col.units.trim() ? `${name} (${col.units.trim()})` : name;
 }
 
@@ -1066,11 +1139,78 @@ export function useStoreEq<T>(selector: (s: AppState) => T, eq: (a: T, b: T) => 
 export const undo = () => {
   endEdit();
   useStore.temporal.getState().undo();
+  repairView();
 };
 export const redo = () => {
   endEdit();
   useStore.temporal.getState().redo();
+  repairView();
 };
+
+/** Forget every undo and redo step (a project was opened or started: undo never goes back to the one it replaced). */
+export function clearHistory(): void {
+  useStore.temporal.getState().clear();
+}
+
+/**
+ * Apply a change that is no edit of its own (the project name taken from the file, folding a folder, a column width)
+ * to the project and to every state in the undo history, with history paused: it adds no undo step and undo or redo
+ * leave it in place. `saved` applies it to the saved state too, so it does not count as an unsaved change.
+ */
+function rewriteEverywhere(fn: (p: Project) => Project, saved: boolean): void {
+  endEdit();
+  const memo = new Map<Project, Project>();
+  const map = (p: Project): Project => {
+    let r = memo.get(p);
+    if (!r) memo.set(p, (r = fn(p)));
+    return r;
+  };
+  const temporal = useStore.temporal;
+  const tracking = temporal.getState().isTracking;
+  temporal.getState().pause();
+  try {
+    const s = useStore.getState();
+    useStore.setState({ project: map(s.project), ...(saved && s.savedRef ? { savedRef: map(s.savedRef) } : {}) });
+    const states = (list: Partial<AppState>[]) => list.map((x) => (x.project ? { ...x, project: map(x.project) } : x));
+    const t = temporal.getState();
+    temporal.setState({ pastStates: states(t.pastStates), futureStates: states(t.futureStates) });
+  } finally {
+    if (tracking) temporal.getState().resume();
+  }
+}
+
+/**
+ * Keep the tabs in step with the project after it changed under them (undo, redo, a project from another window):
+ * tabs of sheets and graphs that are gone close, the active one falls back to a remaining tab, and a current
+ * folder that is gone becomes the root.
+ */
+export function repairView(): void {
+  const s = useStore.getState();
+  const p = s.project;
+  const exists = (t: TabRef) => (t.kind === "sheet" ? p.sheets : p.graphs).some((x) => x.id === t.id);
+  const tabs = s.ui.openTabs.filter(exists);
+  const folder = liveFolder(p, s.ui.currentFolderId);
+  let active = s.ui.activeTab;
+  if (active && !exists(active)) {
+    // the tab that stood where the active one was, else the one before it
+    const at = s.ui.openTabs.findIndex((t) => sameTab(t, active));
+    const after = s.ui.openTabs.slice(at + 1).find(exists);
+    const before = s.ui.openTabs.slice(0, Math.max(0, at)).reverse().find(exists);
+    active = after ?? before ?? tabs[0] ?? null;
+  } else if (!active && tabs.length) active = tabs[0];
+  const tabsChanged = tabs.length !== s.ui.openTabs.length;
+  const activeChanged = active !== s.ui.activeTab;
+  if (!tabsChanged && !activeChanged && folder === s.ui.currentFolderId) return;
+  useStore.setState({
+    ui: {
+      ...s.ui,
+      openTabs: tabsChanged ? tabs : s.ui.openTabs,
+      activeTab: active,
+      currentFolderId: folder,
+      ...(activeChanged ? { selection: active?.kind === "graph" ? { kind: "canvas", graphId: active.id } : { kind: "none" }, multi: [] } : {}),
+    },
+  });
+}
 /** For a drag: its steps are applied with history paused and recorded as one at the end. */
 export const pauseHistory = () => {
   endEdit();
@@ -1095,6 +1235,8 @@ export function beginEdit(end: () => boolean | void): void {
 /** Several store calls recorded as one undo step (a command that adds columns and then plots them, say). */
 export function oneUndoStep<T>(fn: () => T): T {
   endEdit();
+  // inside another such step (or a drag), that one records everything
+  if (!useStore.temporal.getState().isTracking) return fn();
   const history = useStore.temporal.getState();
   const start = useStore.getState().project;
   history.pause();

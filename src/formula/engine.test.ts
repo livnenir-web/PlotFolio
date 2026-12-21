@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { evaluateFormula, recalculateSheet } from "./engine";
+import { DELETED_REF_ERROR, buildNameMap, evaluateFormula, recalculateSheet, remapFormulaReferences, rewriteFormulaRefs } from "./engine";
 import { newColumn, newSheet } from "../model/defaults";
 import type { Sheet } from "../model/types";
 
@@ -79,5 +79,88 @@ describe("recalculateSheet", () => {
     s.columns[1].formula = "i^2";
     recalculateSheet(s);
     expect(s.columns[1].values).toEqual([1, 4, 9, 16]);
+  });
+});
+
+describe("recalculateSheet errors", () => {
+  it("keeps the error of a formula that is not re-evaluated", () => {
+    const s = sheetWith({ A: [1, 2], B: [], C: [1], D: [] });
+    s.columns[1].formula = "A*foo";
+    s.columns[3].formula = "C*2";
+    recalculateSheet(s);
+    expect(s.columns[1].formulaError).toBeTruthy();
+    // an edit of C re-evaluates D only; B keeps its message
+    s.columns[2].values = [5];
+    recalculateSheet(s, new Set([2]));
+    expect(s.columns[3].values).toEqual([10]);
+    expect(s.columns[1].formulaError).toBeTruthy();
+  });
+
+  it("leaves no stale values in a circular reference", () => {
+    const s = sheetWith({ A: [1], B: [7], C: [8] });
+    s.columns[1].formula = "C+1";
+    s.columns[2].formula = "B+1";
+    recalculateSheet(s);
+    expect(s.columns[1].values).toEqual([]);
+  });
+});
+
+describe("formula references when columns move", () => {
+  it("rewrites column letters but not function names, strings or numbers", () => {
+    const s = sheetWith({ A: [1], B: [2] });
+    const names = buildNameMap(s.columns);
+    const swap = (n: string) => (n === "A" ? "B" : n === "B" ? "A" : undefined);
+    expect(rewriteFormulaRefs("A*10 + log10(B)", names, swap)).toBe("B*10 + log10(A)");
+    expect(rewriteFormulaRefs('A + "A" + 2e3*B', names, swap)).toBe('B + "A" + 2e3*A');
+    expect(rewriteFormulaRefs("mean(A)/max(B)", names, swap)).toBe("mean(B)/max(A)");
+    // a syntax error: identifiers naming columns are still followed
+    expect(rewriteFormulaRefs("A*(B", names, swap)).toBe("B*(A");
+  });
+
+  /** Applies a column change to the sheet the way the store does: remap, then recalculate everything. */
+  function change(s: Sheet, edit: (cols: Sheet["columns"]) => Sheet["columns"]) {
+    const before = s.columns.slice();
+    s.columns = edit(s.columns.slice());
+    remapFormulaReferences(before, s.columns);
+    recalculateSheet(s);
+  }
+
+  it("keeps a formula on its column when a column is inserted before it", () => {
+    const s = sheetWith({ A: [1, 2], B: [], C: [] });
+    s.columns[2].formula = "A*10";
+    recalculateSheet(s);
+    change(s, (c) => [newColumn("Y"), ...c]);
+    expect(s.columns[3].formula).toBe("B*10");
+    expect(s.columns[3].values).toEqual([10, 20]);
+  });
+
+  it("reports a formula that read a deleted column", () => {
+    const s = sheetWith({ A: [1, 2], B: [3, 4], C: [] });
+    s.columns[2].formula = "A+B";
+    recalculateSheet(s);
+    expect(s.columns[2].values).toEqual([4, 6]);
+    change(s, (c) => c.slice(1));
+    expect(s.columns[1].formula).toBe("deleted_column+A");
+    expect(s.columns[1].formulaError).toBe(DELETED_REF_ERROR);
+    expect(s.columns[1].values).toEqual([]);
+  });
+
+  it("follows moved columns and keeps long names", () => {
+    const s = sheetWith({ A: [1, 2], B: [10, 20], C: [] }, ["Time", "", ""]);
+    s.columns[2].formula = "Time + B";
+    recalculateSheet(s);
+    change(s, (c) => [c[1], c[2], c[0]]);
+    expect(s.columns[1].formula).toBe("Time + A");
+    expect(s.columns[1].values).toEqual([11, 22]);
+  });
+
+  it("gives a duplicated formula column the same references", () => {
+    const s = sheetWith({ A: [1], B: [2], C: [] });
+    s.columns[2].formula = "B*2";
+    recalculateSheet(s);
+    const copy = { ...s.columns[0], id: "copy" };
+    change(s, (c) => [c[0], copy, ...c.slice(1)]);
+    expect(s.columns[3].formula).toBe("C*2");
+    expect(s.columns[3].values).toEqual([4]);
   });
 });

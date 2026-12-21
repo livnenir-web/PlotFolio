@@ -1,11 +1,13 @@
 import { useStore } from "../../model/store";
+import { markupToPlain } from "../textMarkup";
 import { defaultBar, defaultBox, defaultColormap, defaultContour, defaultSurface, columnLetter } from "../../model/defaults";
 import type { Graph, HeatmapInterpolation, Layer, MatrixSource, Plot, BarPattern, Sheet } from "../../model/types";
-import { CheckField, ColorField, FontFields, Group, NumberField, Row, Segmented, SelectField, TextField } from "../../ui/Fields";
+import { CheckField, ColorField, FontFields, Group, NumberField, RangeInput, Row, Segmented, SelectField, TextField } from "../../ui/Fields";
 import { COLORMAP_NAMES, DEFAULT_CUSTOM_STOPS } from "../colormaps";
 import { Icon } from "../../ui/Icon";
 import { defaultMatrixSource } from "../matrix";
 import { IS_MAC } from "../../app/menuModel";
+import { parseNumberList } from "./edits";
 
 type Upd = (fn: (p: Plot) => void) => void;
 
@@ -23,8 +25,8 @@ export function ColormapFields({ plot, upd }: { plot: Plot; upd: Upd }) {
         <CheckField label="Reverse" checked={cm.reverse} onChange={(v) => u((c) => void (c.reverse = v))} />
       </Row>
       <Row label="Range">
-        <NumberField value={cm.min} placeholder="auto" onCommit={(v) => u((c) => void (c.min = v))} />
-        <NumberField value={cm.max} placeholder="auto" onCommit={(v) => u((c) => void (c.max = v))} />
+        <NumberField value={cm.min} placeholder="auto" allowEmpty onCommit={(v) => u((c) => void (c.min = v))} />
+        <NumberField value={cm.max} placeholder="auto" allowEmpty onCommit={(v) => u((c) => void (c.max = v))} />
         <button className="btn small" onClick={() => u((c) => void (c.min = c.max = null))} title="Back to automatic range">
           Auto
         </button>
@@ -91,7 +93,7 @@ export function ContourFields({ plot, upd }: { plot: Plot; upd: Upd }) {
           placeholder="e.g. 0.1, 0.5, 1 (empty = automatic)"
           mono
           onCommit={(v) => {
-            const arr = v.split(/[\s,;]+/).map(Number).filter(Number.isFinite);
+            const arr = parseNumberList(v);
             u((o) => void (o.levels = arr.length ? arr : null));
           }}
         />
@@ -126,7 +128,7 @@ export function BarFields({ plot, upd, updAllBars, sheet }: { plot: Plot; upd: U
   return (
     <Group title="Bars" info="Group width, arrangement and direction apply to all bar plots of the layer; colors, pattern and outline are per plot.">
       <Row label="Group width" title="Width of the bar group as a fraction of the category spacing; shared by every bar plot of the layer">
-        <input type="range" min={5} max={100} step={5} value={Math.round(b.width * 100)} onChange={(e) => updAllBars((o) => void (o.width = Number(e.target.value) / 100))} style={{ flex: 1, minWidth: 30 }} />
+        <RangeInput min={5} max={100} step={5} value={Math.round(b.width * 100)} onChange={(v) => updAllBars((o) => void (o.width = v / 100))} style={{ flex: 1, minWidth: 30 }} />
         <NumberField value={Math.round(b.width * 100)} step={5} min={5} max={100} onCommit={(v) => updAllBars((o) => void (o.width = Math.min(100, Math.max(5, v)) / 100))} style={{ width: 52 }} />
         <span className="hint">%</span>
       </Row>
@@ -230,6 +232,11 @@ export function BoxFields({ plot, upd }: { plot: Plot; upd: Upd }) {
         {style === "box" && <CheckField label="Outliers" checked={b.showOutliers} onChange={(v) => u((o) => void (o.showOutliers = v))} />}
         {style !== "points" && <CheckField label="Data points" checked={b.showData} onChange={(v) => u((o) => void (o.showData = v))} />}
       </Row>
+      {style !== "points" && (
+        <Row label="Fill" title={`Fill the ${style === "violin" ? "violin" : "box"} with a light tint of the plot color; unticked it is white`}>
+          <CheckField label="Tinted" checked={plot.marker.filled} onChange={(v) => upd((p) => void (p.marker.filled = v))} />
+        </Row>
+      )}
     </Group>
   );
 }
@@ -326,11 +333,11 @@ export function View3DFields({ graph, layer }: { graph: Graph; layer: Layer }) {
   return (
     <Group title="3D view" info={`Drag the plot with ${IS_MAC ? "⌥ (Option)" : "Alt"} held to rotate it.`}>
       <Row label="Azimuth">
-        <input type="range" min={-180} max={180} step={1} value={v.azimuth} onChange={(e) => u((o) => void (o.azimuth = Number(e.target.value)))} style={{ flex: 1 }} />
+        <RangeInput min={-180} max={180} step={1} value={v.azimuth} onChange={(x) => u((o) => void (o.azimuth = x))} style={{ flex: 1 }} />
         <NumberField value={v.azimuth} step={5} onCommit={(x) => u((o) => void (o.azimuth = x))} style={{ width: 56 }} />
       </Row>
       <Row label="Elevation">
-        <input type="range" min={-89} max={89} step={1} value={v.elevation} onChange={(e) => u((o) => void (o.elevation = Number(e.target.value)))} style={{ flex: 1 }} />
+        <RangeInput min={-89} max={89} step={1} value={v.elevation} onChange={(x) => u((o) => void (o.elevation = x))} style={{ flex: 1 }} />
         <NumberField value={v.elevation} step={5} onCommit={(x) => u((o) => void (o.elevation = x))} style={{ width: 56 }} />
       </Row>
       <Row label="Box X·Y·Z">
@@ -375,13 +382,13 @@ export function ColorScaleFields({ graph, layer }: { graph: Graph; layer: Layer 
       </Group>
       <Group title="Ticks" info="The step between labeled ticks and the decimals of the labels. Automatic: round values, as many as fit the length of the bar without the labels touching.">
         <Row label="Step" title={log ? "A logarithmic scale is labeled at the powers of ten" : "Distance between labeled ticks, in the units of the scale"}>
-          <NumberField value={cs.tickStep ?? null} min={0} placeholder="auto" disabled={log} onCommit={(v) => u((o) => void (o.tickStep = v > 0 ? v : null))} />
+          <NumberField value={cs.tickStep ?? null} min={0} placeholder="auto" disabled={log} allowEmpty onCommit={(v) => u((o) => void (o.tickStep = v !== null && v > 0 ? v : null))} />
           <button className="btn small" disabled={cs.tickStep == null} onClick={() => u((o) => void (o.tickStep = null))} title="Back to an automatic step">
             Auto
           </button>
         </Row>
         <Row label="Decimals">
-          <NumberField value={cs.decimals ?? null} min={0} max={10} step={1} placeholder="auto" onCommit={(v) => u((o) => void (o.decimals = Math.max(0, Math.round(v))))} />
+          <NumberField value={cs.decimals ?? null} min={0} max={10} step={1} placeholder="auto" allowEmpty onCommit={(v) => u((o) => void (o.decimals = v === null ? null : Math.max(0, Math.round(v))))} />
           <button className="btn small" disabled={cs.decimals == null} onClick={() => u((o) => void (o.decimals = null))} title="Back to automatic decimals">
             Auto
           </button>
@@ -390,7 +397,7 @@ export function ColorScaleFields({ graph, layer }: { graph: Graph; layer: Layer 
       {plot ? (
         <>
           <Group>
-            <div className="note">The colors and the range belong to the plot “{plot.name}”; changing them here changes that plot.</div>
+            <div className="note">The colors and the range belong to the plot “{markupToPlain(plot.name)}”; changing them here changes that plot.</div>
           </Group>
           <ColormapFields plot={plot} upd={(fn) => st.getState().updatePlot(graph.id, layer.id, plot.id, fn)} />
         </>

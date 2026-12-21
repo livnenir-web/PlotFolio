@@ -1,11 +1,10 @@
 import type { Plot, Selection } from "../../model/types";
 import type { LayerLayout } from "../layout";
-import { effectiveAxis, markerRadiusMm } from "../layout";
+import { axisTickLabels, effectiveAxis, markerRadiusMm } from "../layout";
 import { frontEdges, mixColor } from "../projection3d";
-import { formatTick } from "../ticks";
 import { MarkupText } from "../textMarkup";
 import { fmtMm, ptToMm } from "../units";
-import { animMarkerProps, markerPath } from "./GraphSvg";
+import { animMarkerProps, markerPath, markerStyle } from "./GraphSvg";
 import { smoothPolyline3 } from "../paths";
 
 const HIT = "rgba(0,0,0,0)";
@@ -135,11 +134,24 @@ export function Layer3DG({ ll, graphId, sel, interactive, pd, dbl }: { ll: Layer
       if (t === null) continue;
       const [x, y] = P.project(...p0(t));
       ticks.push(<line key={v} x1={fmtMm(x)} y1={fmtMm(y)} x2={fmtMm(x + ox * tick)} y2={fmtMm(y + oy * tick)} />);
-      labels.push(<MarkupText key={v} text={scale.categories ? scale.categories[scale.major.indexOf(v)] ?? "" : formatTick(v, axis, scale.step)} x={x + ox * labelGap} y={y + oy * labelGap} style={axis.tickLabelStyle} anchor={anchor} vAnchor="middle" />);
+    }
+    // the labels as on a flat axis: tick labels on or off, custom labels, prefix and suffix, every n-th label
+    for (const l of axisTickLabels(scale, axis)) {
+      const t = toUnit(l.value);
+      if (t === null) continue;
+      const [x, y] = P.project(...p0(t));
+      labels.push(<MarkupText key={l.value} text={l.text} x={x + ox * labelGap} y={y + oy * labelGap} style={axis.tickLabelStyle} anchor={anchor} vAnchor="middle" />);
     }
     const titleGap = labelGap + ptToMm(axis.tickLabelStyle.sizePt) * 2.2 + axis.titleGapMm;
     const titleAngle = which === "z" ? -90 : (Math.atan2(ay, ax) * 180) / Math.PI;
     const s: Selection = { kind: "axis", graphId, layerId: layer.id, axis: which };
+    // a hidden axis draws nothing; on screen it can still be picked along its line
+    if (!axis.visible)
+      return interactive ? (
+        <g className={`axis axis-${which}`} key={which}>
+          <line className="hit" x1={fmtMm(start[0])} y1={fmtMm(start[1])} x2={fmtMm(end[0])} y2={fmtMm(end[1])} stroke={HIT} strokeWidth={3} {...pd(s)} {...dbl(s, "title")} />
+        </g>
+      ) : null;
     return (
       <g className={`axis axis-${which}`} key={which}>
         <g className="axis-line" stroke={axis.color} strokeWidth={lw} fill="none">
@@ -148,7 +160,7 @@ export function Layer3DG({ ll, graphId, sel, interactive, pd, dbl }: { ll: Layer
         <g className="ticks major" stroke={axis.color} strokeWidth={lw}>
           {ticks}
         </g>
-        <g className="tick-labels">{labels}</g>
+        {labels.length > 0 && <g className="tick-labels">{labels}</g>}
         {axis.showTitle && axis.title && (
           <g className="axis-title">
             <MarkupText text={axis.title} x={mid[0] + ox * titleGap} y={mid[1] + oy * titleGap} style={axis.titleStyle} anchor="middle" vAnchor="middle" rotate={titleAngle > 90 || titleAngle < -90 ? titleAngle + 180 : titleAngle} />
@@ -237,7 +249,9 @@ function collectScatter(ll: LayerLayout, plot: Plot, unit: Unit, out: { depth: n
   if (!d || !d.z) return;
   const mapper = ll.colors.get(plot.id);
   const r = markerRadiusMm(plot);
-  const hollow = !plot.marker.filled;
+  // the plot's symbol style as in 2D: fill and edge colors, edge width, opacity; cross and plus are always outlines
+  const ms = markerStyle(plot);
+  const mOpacity = plot.marker.opacity != null && plot.marker.opacity < 1 ? plot.marker.opacity : undefined;
   // animation frames only: an interpolated first / last point carries no symbol, and a tail may fade along the point order
   const part = ll.anim?.partial.get(plot.id);
   const fade = !!ll.anim?.fadeByOrder.has(plot.id);
@@ -279,8 +293,12 @@ function collectScatter(ll: LayerLayout, plot: Plot, unit: Unit, out: { depth: n
     const w = unit.z(d.z[i]);
     if (u === null || v === null || w === null) continue;
     const [x, y, depth] = P.project(u, v, w);
-    const color = mapper ? mapper(d.z[i]) : plot.color;
-    out.push({ depth, node: <path d={markerPath(plot.marker.shape, x, y, r)} fill={hollow ? "none" : color} stroke={hollow ? color : "none"} strokeWidth={hollow ? ptToMm(0.5) : 0} opacity={fade && n > 1 ? (i + 1) / n : undefined} /> });
+    // colored by z: the map gives the fill (or the outline of a hollow symbol), as color-by-column does in 2D
+    const zc = mapper ? mapper(d.z[i]) : null;
+    const fill = ms.fill === "none" ? "none" : (zc ?? ms.fill);
+    const stroke = ms.stroke === "none" ? "none" : zc ? (plot.marker.edgeColor ?? zc) : ms.stroke;
+    const op = fade && n > 1 ? ((i + 1) / n) * (mOpacity ?? 1) : mOpacity;
+    out.push({ depth, node: <path d={markerPath(plot.marker.shape, x, y, r)} fill={fill} stroke={stroke} strokeWidth={ms.stroke === "none" ? 0 : ms.strokeWidth} opacity={op} /> });
   }
   // drop lines to the floor
   if (plot.showLine) {

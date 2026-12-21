@@ -388,6 +388,8 @@ export interface FitSpec {
   paramNames: string[];
   params: number[];
   errors: number[];
+  /** parameters held at their value in `params` (ticked Fixed in the fit panel); missing: all free */
+  fixed?: boolean[];
   rangeFrom: number | null;
   rangeTo: number | null;
   weighted: boolean;
@@ -415,6 +417,8 @@ export interface FitStats {
   chiSquared: number;
   reducedChiSquared: number;
   covariance: number[][];
+  /** points of a weighted fit left out because their Y error is blank or zero */
+  leftOut?: number;
 }
 
 /** How the edges of a shaded error band are joined between points. */

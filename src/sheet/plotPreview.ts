@@ -2,7 +2,8 @@
 // store builds the real one (store.plotColumns / addPlot) but never enters the project.
 
 import { defaultColorScale, make3D, newGraph, newPlot } from "../model/defaults";
-import { axisTitleFor, columnDisplayName } from "../model/store";
+import { axisTitleFor, columnPlotName } from "../model/store";
+import { escapeMarkup } from "../model/markupEscape";
 import type { Graph, PlotSource, Project, Sheet } from "../model/types";
 import { defaultMatrixSource } from "../graph/matrix";
 import type { PlotKind } from "../graph/plotKinds";
@@ -38,7 +39,7 @@ export function previewGraph(project: Project, sheet: Sheet, c: PlotChoice): Gra
       const next = yc ? sheet.columns[sheet.columns.indexOf(yc) + 1] : undefined;
       if (next?.designation === "yErr") src.yErrColId = next.id;
     }
-    const plot = newPlot(d, l, src, yc ? columnDisplayName(yc, sheet.columns.indexOf(yc)) : sheet.name, type);
+    const plot = newPlot(d, l, src, yc ? columnPlotName(yc, sheet.columns.indexOf(yc)) : escapeMarkup(sheet.name), type);
     c.kind.apply?.(plot);
     if (plot.colormap && !l.colorScale) l.colorScale = defaultColorScale(d, l.frame);
     l.plots.push(plot);

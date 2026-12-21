@@ -1,6 +1,6 @@
 import type { Project, ProjectView } from "../model/types";
 import { PROJECT_VERSION, defaultGraphDefaults } from "../model/defaults";
-import { useStore } from "../model/store";
+import { endEdit, useStore } from "../model/store";
 import { addRecent, removeRecent } from "./recent";
 import { linkBrackets } from "../model/brackets";
 import {
@@ -8,6 +8,7 @@ import {
   baseName,
   browserPickFiles,
   ensureDir,
+  errorText,
   isTauri,
   joinPath,
   pickOpenFile,
@@ -16,6 +17,7 @@ import {
   saveTextAs,
   setWindowTitle,
   shell,
+  showMessage,
   stripExt,
   writeText,
 } from "./platform";
@@ -57,35 +59,58 @@ function parseProject(raw: Partial<Project>): Project {
   };
 }
 
-export async function saveProject(as = false): Promise<boolean> {
+/** Save, and say whether it happened: "canceled" when the user closed the save dialog, "failed" after an error was shown. */
+export async function saveProjectResult(as = false): Promise<"saved" | "canceled" | "failed"> {
+  // a field that is still being typed in goes into the file
+  endEdit();
   const st = useStore.getState();
-  const text = serializeProject(st.project);
   let path = st.filePath;
-  if (as || !path) {
-    if (!isTauri()) {
-      await saveTextAs(text, PROJECT_FILTER, `${st.project.name}.plotproj`);
-      return true;
+  try {
+    if (as || !path) {
+      if (!isTauri()) {
+        await saveTextAs(serializeProject(st.project), PROJECT_FILTER, `${st.project.name}.plotproj`);
+        return "saved";
+      }
+      path = await pickSaveFile(PROJECT_FILTER, `${st.project.name}.plotproj`);
+      if (!path) return "canceled";
     }
-    path = await pickSaveFile(PROJECT_FILTER, `${st.project.name}.plotproj`);
-    if (!path) return false;
+    // the name follows the file; it is set before writing so the file and the window agree
+    const name = stripExt(baseName(path));
+    const before = useStore.getState().project;
+    await writeText(path, serializeProject({ ...before, name }));
+    // edits made while the file was being written are not in it: only what was written counts as saved
+    const unchanged = useStore.getState().project === before;
+    useStore.getState().setProjectName(name);
+    if (unchanged) useStore.getState().markSaved(path);
+    else useStore.setState({ filePath: path });
+    addRecent(path);
+    void clearAutosave(); // the saved file is now the source of truth
+    void updateTitle();
+    return "saved";
+  } catch (e) {
+    // a disk that is gone, a file that cannot be written: say so, and keep everything as it was
+    await showMessage(`The project could not be saved${path ? ` to “${baseName(path)}”` : ""}.\n\n${errorText(e)}\n\nYour changes are still open in this window. Try Save As to put them somewhere else.`);
+    return "failed";
   }
-  await writeText(path, text);
-  const name = stripExt(baseName(path));
-  if (useStore.getState().project.name !== name) useStore.getState().setProjectName(name);
-  useStore.getState().markSaved(path);
-  addRecent(path);
-  void clearAutosave(); // the saved file is now the source of truth
+}
+
+/** Save (Save As with `as`). Never throws: a failure is shown to the user. True when the project was saved. */
+export async function saveProject(as = false): Promise<boolean> {
+  return (await saveProjectResult(as)) === "saved";
+}
+
+/** A project file read in the browser (picked or dropped): it replaces the open project. */
+export function loadProjectText(text: string): void {
+  const { project, view } = deserializeProjectFile(text);
+  useStore.getState().loadProject(project, null, view);
   void updateTitle();
-  return true;
 }
 
 export async function openProject(path?: string): Promise<boolean> {
   if (!isTauri()) {
     const files = await browserPickFiles(".plotproj,.json");
     if (!files[0]) return false;
-    const p = deserializeProject(await files[0].text());
-    useStore.getState().loadProject(p, null);
-    void updateTitle();
+    loadProjectText(await files[0].text());
     return true;
   }
   let target = path;
@@ -206,6 +231,31 @@ export async function otherAutosaves(): Promise<string[]> {
       .filter((p) => p !== own);
   } catch {
     return [];
+  }
+}
+
+/**
+ * Move this window's autosave out of the way (to "autosave-recovered-….plotproj", which a later start also offers),
+ * so it can be recovered in a window of its own and this window's autosave never writes over it. Returns where the
+ * autosave now is, or null when there is none.
+ */
+export async function moveAutosaveAside(): Promise<string | null> {
+  if (!isTauri()) return null;
+  try {
+    const p = await autosavePath();
+    const dir = await appDataDir();
+    if (!p || !dir) return null;
+    const { exists, rename } = await import("@tauri-apps/plugin-fs");
+    if (!(await exists(p))) return null;
+    const to = joinPath(dir, `autosave-recovered-${Date.now().toString(36)}.plotproj`);
+    try {
+      await rename(p, to);
+      return to;
+    } catch {
+      return p;
+    }
+  } catch {
+    return null;
   }
 }
 

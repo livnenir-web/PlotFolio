@@ -10,7 +10,9 @@ import { ecdf } from "./compare";
 import { averageCurves, fftSpectrum } from "./signal";
 import { curvesForAnalysis, dataCurves, useOfOp, type GraphCurve } from "./graphCurves";
 import { ANALYSIS_LABELS, DEFAULT_OPTIONS, MATH_SIGN, OptionFields, RESULT_SUFFIX, analysisInfo, applyCurveOp, curveMath, freqUnits, isCurveOp, mathName, mathUnits, resultUnits, type AnalysisOp, type AnalysisOptions, type MathOp } from "./ops";
-import { averageNames, sameNumbers } from "./results";
+import { SharedAxes, averageNames, sameNumbers, uniqueColumnNames } from "./results";
+import { markupToPlain } from "../graph/textMarkup";
+import { escapeMarkup } from "../model/markupEscape";
 
 /** An Analysis command started from a graph: which one, and the plots that were selected when it was chosen. */
 export interface CurveAnalysisInit {
@@ -33,6 +35,8 @@ const mk = (name: string, units: string, d: Column["designation"], values: Colum
   return c;
 };
 const titled = (name: string, units: string) => (units ? `${name} (${units})` : name);
+/** Plot names are markup; a column or sheet name made from one is plain text (no backslashes in the sheet). */
+const plain = (plotName: string) => markupToPlain(plotName);
 
 /** The sheet columns a curve reads, row for row (missing cells are NaN; a curve without an X column counts its rows). */
 function curveColumns(project: Project, c: GraphCurve) {
@@ -81,7 +85,7 @@ export function CurveAnalysisDialog({ op, graphId, plotIds }: CurveAnalysisInit)
 
   if (!graph) return null;
   const manyPanels = new Set(curves.map((c) => c.layer.id)).size > 1;
-  const label = (c: GraphCurve) => `${c.plot.name}${manyPanels ? ` — ${c.layer.name}` : ""}`;
+  const label = (c: GraphCurve) => `${plain(c.plot.name)}${manyPanels ? ` — ${c.layer.name}` : ""}`;
 
   const run = () => {
     setError(null);
@@ -103,15 +107,18 @@ export function CurveAnalysisDialog({ op, graphId, plotIds }: CurveAnalysisInit)
       const first = curveColumns(p, chosen.find((c) => c.plot.type !== "fitCurve") ?? chosen[0]);
       const yUnits = first.yc?.units ?? "";
       const of = averageNames(chosen.map((c) => c.plot.name));
+      const ofPlain = averageNames(chosen.map((c) => plain(c.plot.name)));
       const xName = first.xc?.longName || "X";
       const beside = output === "columns" && !!first.sheet;
       // the first curve's own X column serves when the mean sits on exactly its values
       const reuseX = beside && first.xc && sameNumbers(first.xc.values, a.x) ? first.xc : null;
       const x = reuseX ?? mk(beside ? `${xName} (grid of the mean)` : xName, first.xc?.units ?? "", "X", a.x.map(r6));
-      const mean = mk(`Mean of ${of}`, yUnits, "Y", a.mean.map(r6));
-      const sd = mk(`SD of ${of}`, yUnits, "yErr", a.sd.map(r6));
-      const sem = mk(`SEM of ${of}`, yUnits, "none", a.sem.map(r6));
-      const cols = [...(reuseX ? [] : [x]), mean, sd, sem, mk(`N of ${of}`, "", "none", a.n)];
+      const mean = mk(`Mean of ${ofPlain}`, yUnits, "Y", a.mean.map(r6));
+      const sd = mk(`SD of ${ofPlain}`, yUnits, "yErr", a.sd.map(r6));
+      const sem = mk(`SEM of ${ofPlain}`, yUnits, "none", a.sem.map(r6));
+      const cols = [...(reuseX ? [] : [x]), mean, sd, sem, mk(`N of ${ofPlain}`, "", "none", a.n)];
+      // a repeated run gets "… 2" names; the plot of the mean follows its column
+      const added = uniqueColumnNames(beside ? first.sheet!.columns : [], cols)[cols.indexOf(mean)];
       oneUndoStep(() => {
         let sheetId: string;
         if (beside) {
@@ -124,7 +131,7 @@ export function CurveAnalysisDialog({ op, graphId, plotIds }: CurveAnalysisInit)
         }
         // the mean joins the panel of the first ticked curve; adding a plot brings the graph back to the front
         if (addMean !== "none")
-          st.addPlot(graphId, chosen[0].layer.id, "line", { sheetId, xColId: x.id, yColId: mean.id, yErrColId: addMean === "sd" ? sd.id : addMean === "sem" ? sem.id : null }, `Mean of ${of}`, (pl) => {
+          st.addPlot(graphId, chosen[0].layer.id, "line", { sheetId, xColId: x.id, yColId: mean.id, yErrColId: addMean === "sd" ? sd.id : addMean === "sem" ? sem.id : null }, `Mean of ${of}${added}`, (pl) => {
             if (addMean !== "mean") pl.errorBars = { ...pl.errorBars, show: true, style: "band" };
           });
         toast(`Mean of ${n} curves: new columns in ${quoted([sheetId])}`);
@@ -134,8 +141,10 @@ export function CurveAnalysisDialog({ op, graphId, plotIds }: CurveAnalysisInit)
 
     if (op === "fft" || op === "cdf") {
       // per plot: the new columns, the sheet they belong to, and what is drawn of them
-      const made: { sheetId: string; cols: Column[]; x: Column; y: Column; name: string; xTitle: string; yTitle: string }[] = [];
-      const freqOf = new Map<string, Column>();
+      // `base`: the drawn column's name before it was made unique; the plot name then gets the same addition
+      const made: { sheetId: string; cols: Column[]; x: Column; y: Column; name: string; base: string; xTitle: string; yTitle: string }[] = [];
+      // curves of one X column share a frequency column only when their frequencies are the same (same length)
+      const freqOf = new SharedAxes<Column>();
       for (const c of chosen) {
         const { sheet, xc, yc, y, xKey } = curveColumns(p, c);
         if (!sheet) continue;
@@ -143,23 +152,22 @@ export function CurveAnalysisDialog({ op, graphId, plotIds }: CurveAnalysisInit)
           const d = getPlotData(p, c.plot);
           if (d.x.length < 2) continue;
           const s = fftSpectrum(d.x, d.y, o.fftWindow);
-          // curves drawn against the same X column share one frequency column
-          let freq = freqOf.get(xKey);
+          let freq = freqOf.find(xKey, s.freq);
           const cols: Column[] = [];
           if (!freq) {
             freq = mk(xc?.longName ? `Frequency (from ${xc.longName})` : "Frequency", freqUnits(xc?.units), "X", s.freq.map(r6));
-            freqOf.set(xKey, freq);
+            freqOf.add(xKey, s.freq, freq);
             cols.push(freq);
           }
-          const amp = mk(`${c.plot.name} (FFT amplitude)`, yc?.units ?? "", "Y", s.amplitude.map(r6));
-          cols.push(amp, mk(`${c.plot.name} (FFT power)`, "", "Y", s.power.map(r6)));
-          made.push({ sheetId: sheet.id, cols, x: freq, y: amp, name: `${c.plot.name} (FFT amplitude)`, xTitle: titled("Frequency", freq.units), yTitle: titled("Amplitude", amp.units) });
+          const amp = mk(`${plain(c.plot.name)} (FFT amplitude)`, yc?.units ?? "", "Y", s.amplitude.map(r6));
+          cols.push(amp, mk(`${plain(c.plot.name)} (FFT power)`, "", "Y", s.power.map(r6)));
+          made.push({ sheetId: sheet.id, cols, x: freq, y: amp, name: `${c.plot.name} (FFT amplitude)`, base: amp.longName, xTitle: titled("Frequency", freq.units), yTitle: titled("Amplitude", amp.units) });
         } else {
           const e = ecdf(y.filter(Number.isFinite));
           if (!e.n) continue;
-          const xs = mk(`${c.plot.name} (sorted)`, yc?.units ?? "", "X", e.x.map(r6));
-          const frac = mk(`${c.plot.name} (cumulative fraction)`, "", "Y", e.count.map((k) => r6(k / e.n)));
-          made.push({ sheetId: sheet.id, cols: [xs, frac], x: xs, y: frac, name: c.plot.name, xTitle: titled(n === 1 ? yc?.longName || c.plot.name : "Value", yc?.units ?? ""), yTitle: "Cumulative fraction" });
+          const xs = mk(`${plain(c.plot.name)} (sorted)`, yc?.units ?? "", "X", e.x.map(r6));
+          const frac = mk(`${plain(c.plot.name)} (cumulative fraction)`, "", "Y", e.count.map((k) => r6(k / e.n)));
+          made.push({ sheetId: sheet.id, cols: [xs, frac], x: xs, y: frac, name: c.plot.name, base: "", xTitle: titled(n === 1 ? (yc?.longName ? escapeMarkup(yc.longName) : c.plot.name) : "Value", yc?.units ?? ""), yTitle: "Cumulative fraction" });
         }
       }
       if (!made.length) return setError("The ticked plots hold no data.");
@@ -167,13 +175,19 @@ export function CurveAnalysisDialog({ op, graphId, plotIds }: CurveAnalysisInit)
       oneUndoStep(() => {
         const newSheet: Sheet | null = output === "sheet" ? { id: uid(), name: sheetName(what), columns: made.flatMap((m) => m.cols) } : null;
         if (newSheet) {
+          uniqueColumnNames([], newSheet.columns);
           st.addSheetObject(newSheet);
           for (const m of made) m.sheetId = newSheet.id;
         } else {
           const bySheet = new Map<string, Column[]>();
           for (const m of made) bySheet.set(m.sheetId, [...(bySheet.get(m.sheetId) ?? []), ...m.cols]);
-          for (const [sheetId, cols] of bySheet) st.appendColumns(sheetId, cols);
+          for (const [sheetId, cols] of bySheet) {
+            uniqueColumnNames(useStore.getState().project.sheets.find((x) => x.id === sheetId)?.columns ?? [], cols);
+            st.appendColumns(sheetId, cols);
+          }
         }
+        // a spectrum whose columns were renamed "… 2" is named the same way on the figure
+        for (const m of made) if (m.base && m.y.longName.startsWith(m.base)) m.name += m.y.longName.slice(m.base.length);
         const where = quoted(made.map((m) => m.sheetId));
         if (place === "none") {
           if (!newSheet) toast(`${what}: new columns in ${where}`);
@@ -204,7 +218,7 @@ export function CurveAnalysisDialog({ op, graphId, plotIds }: CurveAnalysisInit)
     const withCurve = op === "math" && o.mathWith === "curve" ? others.find((c) => c.plot.id === target) : undefined;
     if (op === "math" && o.mathWith === "curve") {
       if (!withCurve) return setError("Choose the other curve.");
-      if (chosen.some((c) => c.plot.id === withCurve.plot.id)) return setError(`“${withCurve.plot.name}” is the other curve: untick it in the list.`);
+      if (chosen.some((c) => c.plot.id === withCurve.plot.id)) return setError(`“${plain(withCurve.plot.name)}” is the other curve: untick it in the list.`);
     }
     if (op === "math" && o.mathWith === "number" && !Number.isFinite(o.mathValue)) return setError("Type the number.");
     if (op === "math" && o.mathWith === "number" && o.mathOp === "div" && o.mathValue === 0) return setError("Dividing by zero leaves no values.");
@@ -212,15 +226,17 @@ export function CurveAnalysisDialog({ op, graphId, plotIds }: CurveAnalysisInit)
     const withUnits = withCurve ? (curveColumns(p, withCurve).yc?.units ?? "") : null;
 
     // one result per curve, with the sheet and X column it lines up with row for row
+    // the column gets a plain name, the plot drawn from it the same name in markup
     const results = chosen.map((c) => {
       const src = curveColumns(p, c);
       const home = ontoCols ?? src;
       const yUnits = src.yc?.units ?? "";
       const col =
         op === "math"
-          ? mk(mathName(c.plot.name, o.mathOp, withCurve ? withCurve.plot.name : o.mathValue), mathUnits(o.mathOp, yUnits, withUnits), "Y", curveMath(src.x, src.y, o.mathOp, withData ?? o.mathValue).map(r6))
-          : mk(`${c.plot.name} (${RESULT_SUFFIX[op]})`, resultUnits(op, yUnits, src.xc?.units), "Y", applyCurveOp(op, src.x, src.y, o, ontoCols?.x).map(r6));
-      return { c, col, home };
+          ? mk(mathName(plain(c.plot.name), o.mathOp, withCurve ? plain(withCurve.plot.name) : o.mathValue), mathUnits(o.mathOp, yUnits, withUnits), "Y", curveMath(src.x, src.y, o.mathOp, withData ?? o.mathValue).map(r6))
+          : mk(`${plain(c.plot.name)} (${RESULT_SUFFIX[op]})`, resultUnits(op, yUnits, src.xc?.units), "Y", applyCurveOp(op, src.x, src.y, o, ontoCols?.x).map(r6));
+      const plotName = op === "math" ? mathName(c.plot.name, o.mathOp, withCurve ? withCurve.plot.name : o.mathValue) : `${c.plot.name} (${RESULT_SUFFIX[op]})`;
+      return { c, col, home, plotName };
     });
     if (results.every((r) => r.col.values.every((v) => v === null))) return setError(withCurve ? "The curves do not overlap in x: nothing to compute." : "The ticked curves hold no data.");
 
@@ -242,6 +258,8 @@ export function CurveAnalysisDialog({ op, graphId, plotIds }: CurveAnalysisInit)
           sources.push({ sheetId: "", xColId: x.id, yColId: r.col.id });
         }
         newSheet = { id: uid(), name: sheetName(ANALYSIS_LABELS[op]), columns: cols };
+        const added = uniqueColumnNames([], cols);
+        results.forEach((r) => (r.plotName += added[cols.indexOf(r.col)] ?? ""));
         for (const s of sources) s.sheetId = newSheet.id;
         st.addSheetObject(newSheet);
       } else {
@@ -252,12 +270,19 @@ export function CurveAnalysisDialog({ op, graphId, plotIds }: CurveAnalysisInit)
           bySheet.set(r.home.sheet.id, [...(bySheet.get(r.home.sheet.id) ?? []), r.col]);
           sources.push({ sheetId: r.home.sheet.id, xColId: r.home.xc?.id ?? null, yColId: r.col.id });
         }
-        for (const [sheetId, cols] of bySheet) st.appendColumns(sheetId, cols);
+        for (const [sheetId, cols] of bySheet) {
+          const added = uniqueColumnNames(useStore.getState().project.sheets.find((x) => x.id === sheetId)?.columns ?? [], cols);
+          for (const r of results) {
+            const k = cols.indexOf(r.col);
+            if (k >= 0) r.plotName += added[k];
+          }
+          st.appendColumns(sheetId, cols);
+        }
       }
       if (toGraph) {
         // each result joins the panel of its curve; adding a plot brings the graph back to the front
         const typeOf = (t: PlotType): PlotType => (op === "normalize" || op === "math" ? t : "line");
-        results.forEach((r, k) => sources[k] && st.addPlot(graphId, r.c.layer.id, typeOf(r.c.plot.type), sources[k], r.col.longName));
+        results.forEach((r, k) => sources[k] && st.addPlot(graphId, r.c.layer.id, typeOf(r.c.plot.type), sources[k], r.plotName));
         if (!newSheet) toast(`${n === 1 ? `“${results[0].col.longName}”` : `${n} curves`} added to the graph; the ${n === 1 ? "column is" : "columns are"} in ${quoted(sources.map((s) => s.sheetId))}`);
       } else if (!newSheet) {
         toast(`${n} ${n === 1 ? "column" : "columns"} added to ${quoted(sources.map((s) => s.sheetId))}`);

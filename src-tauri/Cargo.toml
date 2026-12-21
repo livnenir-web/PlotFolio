@@ -1,6 +1,6 @@
 [package]
 name = "plotfolio"
-version = "0.5.1"
+version = "0.5.2"
 license = "MIT"
 description = "Origin-style plotting and data analysis"
 authors = ["Nir Livne"]
@@ -33,8 +33,8 @@ tauri-plugin-single-instance = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSDocumentController", "NSResponder"] }
-objc2-foundation = { version = "0.3", features = ["NSURL", "NSString"] }
+objc2-app-kit = { version = "0.3", features = ["NSDocumentController", "NSResponder", "NSPasteboard"] }
+objc2-foundation = { version = "0.3", features = ["NSURL", "NSString", "NSData"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

@@ -1,7 +1,7 @@
 import { useStore, undo, redo } from "../model/store";
 import { defaultLayer } from "../model/figure";
 import { toggleAnimationFromUi, usePlayback } from "../graph/animationPlayback";
-import { useDialogs } from "./dialogs";
+import { putAwayStart, useDialogs } from "./dialogs";
 import { isTauri } from "../io/platform";
 import { formatKeys, IS_MAC } from "./menuModel";
 import { importViaDialog } from "../io/importFiles";
@@ -165,13 +165,15 @@ export function handleMenu(id: string): void {
       else redo();
       break;
     case "delete":
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
+      deleteCommand();
       break;
     case "settings":
     case "appearance": // Window ▸ Appearance…: the accent color and light / dark sit at the top of Settings
       d.setSettingsOpen(true);
       break;
     case "newSheet":
+      // asking for a sheet puts the start screen away, or the new sheet would stay behind it
+      putAwayStart();
       st.addSheet();
       break;
     case "plot":
@@ -286,6 +288,16 @@ export function handleMenu(id: string): void {
   }
 }
 
+/**
+ * Edit ▸ Delete. A graph listens for the Delete key on the window; the sheet grid only hears keys sent to its own
+ * canvas (its delete clears the selected cells, columns or rows, as the key does).
+ */
+function deleteCommand(): void {
+  const tab = useStore.getState().ui.activeTab;
+  const grid = tab?.kind === "sheet" ? document.querySelector<HTMLElement>(".sheet canvas[data-testid='data-grid-canvas']") : null;
+  (grid ?? window).dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true }));
+}
+
 /** Menu commands reach every window; only the focused project window acts on them. */
 export async function installMenuListener(): Promise<() => void> {
   if (!isTauri()) return () => {};
@@ -324,9 +336,17 @@ function editCommand(cmd: "cut" | "copy" | "paste" | "selectAll"): void {
   if (tab?.kind === "graph") {
     if (cmd === "selectAll") key("a");
     else if (cmd === "paste") key("v");
+    else if (cmd === "copy") key("c");
     else {
+      // cut = copy + delete, for what copy takes along (layers, shapes, texts); nothing is deleted that is not copied
+      const st = useStore.getState();
+      const all = [st.ui.selection, ...st.ui.multi];
+      if (!all.every((x) => x.kind === "layer" || x.kind === "shape" || x.kind === "text")) {
+        toast("Cut takes layers, drawn shapes and text labels. Delete removes the other objects.");
+        return;
+      }
       key("c");
-      if (cmd === "cut") window.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
     }
     return;
   }

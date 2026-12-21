@@ -2,6 +2,14 @@ import { useEffect, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Info } from "./Tooltip";
 
+/**
+ * Is a dialog open in this window? Keys that act on the view behind (the figure's Delete, arrows, ⌘A/⌘C/⌘V, L)
+ * must then do nothing: they belong to the dialog, even when the focus is on one of its buttons.
+ */
+export function dialogOpen(): boolean {
+  return typeof document !== "undefined" && !!document.querySelector(".modal-backdrop");
+}
+
 export function Dialog({
   title,
   children,

@@ -7,6 +7,7 @@ import { popOutTab } from "./popout";
 import { reorderRow } from "../ui/reorder";
 import { formatKeys } from "./menuModel";
 import { keyHint } from "./shortcuts";
+import { putAwayStart } from "./dialogs";
 
 interface ItemRef {
   id: string;
@@ -25,11 +26,18 @@ export const TabBar = memo(function TabBar() {
   const st = useStore;
   const [menu, openMenu] = useContextMenu();
 
+  const folderIds = useStoreEq((s) => (s.project.folders ?? []).map((f) => f.id), (a, b) => a.length === b.length && a.every((x, i) => x === b[i]));
   const nameOf = (t: TabRef) =>
     t.kind === "sheet" ? sheets.find((s) => s.id === t.id)?.name : graphs.find((g) => g.id === t.id)?.name;
-  const folderOf = (t: TabRef) => (t.kind === "sheet" ? sheets.find((s) => s.id === t.id)?.folderId : graphs.find((g) => g.id === t.id)?.folderId) ?? null;
-  // Show only open items of the same kind and folder as the active one; the sidebar has everything.
-  const visibleTabs = activeTab ? openTabs.filter((t) => t.kind === activeTab.kind && folderOf(t) === folderOf(activeTab)) : openTabs;
+  // a folder that is gone counts as the root, as in the sidebar
+  const folderOf = (t: TabRef) => {
+    const f = (t.kind === "sheet" ? sheets.find((s) => s.id === t.id)?.folderId : graphs.find((g) => g.id === t.id)?.folderId) ?? null;
+    return f && folderIds.includes(f) ? f : null;
+  };
+  // Show only open items of the same kind and folder as the active one; the sidebar has everything. Should the
+  // active item be gone, every open item that exists is shown.
+  const activeExists = !!activeTab && nameOf(activeTab) !== undefined;
+  const visibleTabs = activeTab && activeExists ? openTabs.filter((t) => t.kind === activeTab.kind && folderOf(t) === folderOf(activeTab)) : openTabs;
 
   const finishRename = (t: TabRef, commit: boolean) => {
     setRenaming(null);
@@ -55,7 +63,10 @@ export const TabBar = memo(function TabBar() {
               if (e.button === 1) {
                 e.preventDefault();
                 st.getState().closeTab(t);
-              } else if (!isRenaming) st.getState().setActiveTab(t);
+              } else if (!isRenaming) {
+                putAwayStart();
+                st.getState().setActiveTab(t);
+              }
             }}
             onDoubleClick={() => {
               setDraft(name);

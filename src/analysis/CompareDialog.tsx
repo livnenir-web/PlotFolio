@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { markupToPlain } from "../graph/textMarkup";
 import { Dialog } from "../ui/Dialog";
 import { CheckField, Row, Segmented, SelectField } from "../ui/Fields";
 import { useDialogs } from "../app/dialogs";
@@ -80,7 +81,7 @@ export function CompareDialog({ init }: { init: CompareInit }) {
       const ref = `${c.plot.source.sheetId}:${c.plot.source.yColId}`;
       if (!col || !enough(col.values) || seen.has(ref)) continue;
       seen.add(ref);
-      out.push({ key: c.plot.id, name: c.plot.name, label: `${c.plot.name} — ${c.layer.name}`, sheetId: c.plot.source.sheetId, colId: col.id, values: col.values.map(num), plotId: c.plot.id, layerId: c.layer.id, color: c.plot.color, type: c.plot.type, visible: c.plot.visible });
+      out.push({ key: c.plot.id, name: c.plot.name, label: `${markupToPlain(c.plot.name)} — ${c.layer.name}`, sheetId: c.plot.source.sheetId, colId: col.id, values: col.values.map(num), plotId: c.plot.id, layerId: c.layer.id, color: c.plot.color, type: c.plot.type, visible: c.plot.visible });
     }
     // the panel is named only where two plots share a name
     for (const c of out) if (out.filter((x) => x.name === c.name).length < 2) c.label = undefined;
@@ -232,8 +233,9 @@ export function CompareDialog({ init }: { init: CompareInit }) {
       id: uid(),
       name: uniqueName(`Comparison of ${fromGraph ? graph!.name : sheet!.name}`, st.project.sheets.map((s) => s.name)),
       columns: [
-        mk("Group A", "label", [...(head ? ["All groups"] : []), ...result.pairs.map((p) => names[p.a])]),
-        mk("Group B", "label", [...(head ? [""] : []), ...result.pairs.map((p) => names[p.b])]),
+        // from a graph the groups are named after plots, in markup; the sheet shows them as plain text
+        mk("Group A", "label", [...(head ? ["All groups"] : []), ...result.pairs.map((p) => (fromGraph ? markupToPlain(names[p.a]) : names[p.a]))]),
+        mk("Group B", "label", [...(head ? [""] : []), ...result.pairs.map((p) => (fromGraph ? markupToPlain(names[p.b]) : names[p.b]))]),
         mk(result.diffLabel, "none", [...(head ? [null] : []), ...result.pairs.map((p) => r(p.diff))]),
         mk("p", "none", [...(head ? [test === "anova" ? r(anova(groups)?.p ?? NaN) : null] : []), ...result.pairs.map((p) => r(p.p))]),
         mk("Significance", "label", [...(head ? [test === "anova" ? stars(anova(groups)?.p ?? NaN) : ""] : []), ...result.pairs.map((p) => stars(p.p))]),

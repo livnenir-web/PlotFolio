@@ -3,7 +3,8 @@ import { Dialog } from "../ui/Dialog";
 import { CheckField, NumberField, Row, SelectField, TextField } from "../ui/Fields";
 import { useDialogs, type ImportSource } from "../app/dialogs";
 import { useStore } from "../model/store";
-import { guessOptions, parseDelimited, tableToSheet, type TextImportOptions, defaultTextImportOptions, looksLikeHeader } from "../io/importText";
+import { guessOptions, parseDelimited, tableToSheet, type TextImportOptions, defaultTextImportOptions, guessLayout, toCell } from "../io/importText";
+import { formatCell } from "./SheetView";
 
 export function ImportDialog({ source }: { source: ImportSource }) {
   const close = () => useDialogs.getState().setImportSource(null);
@@ -19,8 +20,8 @@ export function ImportDialog({ source }: { source: ImportSource }) {
 
   useEffect(() => {
     if (!source.workbook) return;
-    const header = looksLikeHeader(rows);
-    setOpts((o) => ({ ...o, headerRow: header ? 1 : 0, firstDataRow: header ? 2 : 1 }));
+    const layout = guessLayout(rows);
+    setOpts((o) => ({ ...o, ...layout }));
   }, [rows, source.workbook]);
 
   const nCols = rows.reduce((m, r) => Math.max(m, r.length), 0);
@@ -112,9 +113,18 @@ export function ImportDialog({ source }: { source: ImportSource }) {
               return (
                 <tr key={i} className={cls}>
                   <td style={{ color: "var(--text-3)" }}>{n}</td>
-                  {Array.from({ length: nCols }, (_, c) => (
-                    <td key={c}>{r[c] ?? ""}</td>
-                  ))}
+                  {Array.from({ length: nCols }, (_, c) => {
+                    // data cells show the number they will be read as (1,5 → 1.5), so a wrong decimal mark shows
+                    const raw = r[c] ?? "";
+                    if (n < opts.firstDataRow) return <td key={c}>{raw}</td>;
+                    const v = toCell(raw, opts.decimalComma);
+                    const shown = typeof v === "number" ? formatCell(v) : raw;
+                    return (
+                      <td key={c} title={shown !== raw.trim() ? `Read as ${shown} from "${raw}"` : undefined}>
+                        {shown}
+                      </td>
+                    );
+                  })}
                 </tr>
               );
             })}

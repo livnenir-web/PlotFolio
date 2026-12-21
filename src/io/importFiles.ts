@@ -1,7 +1,6 @@
 import { useDialogs } from "../app/dialogs";
-import { baseName, browserPickFiles, isTauri, pickOpenFile, readBinary, readText, stripExt } from "./platform";
+import { baseName, browserPickFiles, errorText, isTauri, pickOpenFile, readBinary, readText, stripExt } from "./platform";
 import { readWorkbook } from "./importXlsx";
-import { openProject } from "./project";
 
 const TEXT_EXT = ["csv", "tsv", "txt", "dat", "asc"];
 const XLSX_EXT = ["xlsx", "xlsm", "xls"];
@@ -16,12 +15,16 @@ function ext(name: string): string {
   return (name.split(".").pop() ?? "").toLowerCase();
 }
 
-/** Open the import dialog for a file on disk (Tauri). */
+/**
+ * A file on disk (Tauri): a data file joins the import dialog's queue; a project opens exactly as File ▸ Open does
+ * (asks nothing in a blank window, else a window of its own; a file open elsewhere comes to the front).
+ */
 export async function importPath(path: string): Promise<void> {
   const name = baseName(path);
   const e = ext(name);
   if (e === "plotproj") {
-    await openProject(path);
+    const { guardedOpen } = await import("../app/menu");
+    await guardedOpen(path);
     return;
   }
   if (XLSX_EXT.includes(e)) {
@@ -33,13 +36,15 @@ export async function importPath(path: string): Promise<void> {
   }
 }
 
-/** Open the import dialog for a browser File object. */
+/** A browser File object: a data file joins the import dialog's queue; a project replaces the open one, after asking about unsaved changes. */
 export async function importFileObject(file: File): Promise<void> {
   const e = ext(file.name);
   if (e === "plotproj") {
-    const { deserializeProject } = await import("./project");
     const { useStore } = await import("../model/store");
-    useStore.getState().loadProject(deserializeProject(await file.text()), null);
+    const { confirmDialog } = await import("../ui/confirm");
+    if (useStore.getState().dirty && !(await confirmDialog("Discard unsaved changes and open another project?"))) return;
+    const { loadProjectText } = await import("./project");
+    loadProjectText(await file.text());
     return;
   }
   if (XLSX_EXT.includes(e)) {
@@ -50,14 +55,33 @@ export async function importFileObject(file: File): Promise<void> {
   }
 }
 
+/** Several files at once: each comes up in the import dialog in turn (Cancel goes on to the next); one that cannot be read is reported and skipped. */
+export async function importPaths(paths: string[]): Promise<void> {
+  for (const p of paths) {
+    try {
+      await importPath(p);
+    } catch (e) {
+      useDialogs.getState().showToast(`Could not import “${baseName(p)}”: ${errorText(e)}`);
+    }
+  }
+}
+
+export async function importFileObjects(files: File[]): Promise<void> {
+  for (const f of files) {
+    try {
+      await importFileObject(f);
+    } catch (e) {
+      useDialogs.getState().showToast(`Could not import “${f.name}”: ${errorText(e)}`);
+    }
+  }
+}
+
 /** File > Import… */
 export async function importViaDialog(): Promise<void> {
   if (isTauri()) {
     const paths = await pickOpenFile(IMPORT_FILTERS, true);
-    if (!paths) return;
-    for (const p of paths) await importPath(p);
+    if (paths) await importPaths(paths);
   } else {
-    const files = await browserPickFiles(".csv,.tsv,.txt,.dat,.xlsx,.xls", true);
-    for (const f of files) await importFileObject(f);
+    await importFileObjects(await browserPickFiles(".csv,.tsv,.txt,.dat,.xlsx,.xls", true));
   }
 }

@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { markupToPlain } from "../graph/textMarkup";
 import { CheckField, NumberField, Row, SelectField, TextField } from "../ui/Fields";
 import { useDialogs } from "../app/dialogs";
 import { useStore } from "../model/store";
-import { BUILTIN_FUNCTIONS, type FitFunctionDef } from "./functions";
+import { BUILTIN_FUNCTIONS, extent, type FitFunctionDef } from "./functions";
 import { applyFit, computeFit, fitInput, plotResiduals, resolveFunction, type FitOutcome } from "./runFit";
 import { getPlotData } from "../graph/data";
 import { Icon } from "../ui/Icon";
@@ -70,7 +71,7 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
     const samePrefill = prefill && prefill.functionId === functionId && prefill.params.length === def.params.length;
     const g = samePrefill ? prefill.params : data.x.length >= 2 ? def.guess(data.x, data.y) : def.params.map(() => 1);
     setGuess(g.map((v) => (Number.isFinite(v) ? Number(v.toPrecision(6)) : 1)));
-    setFixed(def.params.map(() => false));
+    setFixed(def.params.map((_, i) => (samePrefill ? !!prefill.fixed?.[i] : false)));
     setOutcome(null);
     setError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -79,7 +80,9 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
   const dataRange = useMemo(() => {
     if (!source) return null;
     const d = getPlotData(project, source);
-    return d.x.length ? [Math.min(...d.x), Math.max(...d.x)] : null;
+    if (!d.x.length) return null;
+    const e = extent(d.x);
+    return [e.min, e.max];
   }, [project, source, sheets]);
 
   const request = () => ({ plotId: source!.id, functionId, expression, guess, fixed, rangeFrom: useRange ? rangeFrom : null, rangeTo: useRange ? rangeTo : null, weighted, showBand, showPredBand });
@@ -164,7 +167,7 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
         <div className="panel-body">
           <div>
             <Row label="Data">
-              <SelectField value={srcId} options={candidates.map((p) => ({ value: p.id, label: p.name }))} onChange={setSrcId} />
+              <SelectField value={srcId} options={candidates.map((p) => ({ value: p.id, label: markupToPlain(p.name) }))} onChange={setSrcId} />
             </Row>
             <Row label="Function">
               <SelectField value={functionId} options={FUNCTION_OPTIONS} onChange={setFunctionId} />
@@ -186,8 +189,8 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
               </button>
             </Row>
             <Row label="From · To">
-              <NumberField value={rangeFrom} disabled={!useRange} placeholder={dataRange ? f(dataRange[0]) : ""} onCommit={setRangeFrom} />
-              <NumberField value={rangeTo} disabled={!useRange} placeholder={dataRange ? f(dataRange[1]) : ""} onCommit={setRangeTo} />
+              <OptionalNumber value={rangeFrom} disabled={!useRange} placeholder={dataRange ? f(dataRange[0]) : ""} title="Empty: from the first point" onCommit={setRangeFrom} />
+              <OptionalNumber value={rangeTo} disabled={!useRange} placeholder={dataRange ? f(dataRange[1]) : ""} title="Empty: to the last point" onCommit={setRangeTo} />
             </Row>
             <Row label="">
               <CheckField label="Weight by Y errors (1/σ²)" checked={weighted} disabled={!hasErr} onChange={setWeighted} />
@@ -238,6 +241,11 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
                 <span>
                   {outcome.result.n} · {outcome.result.dof}
                 </span>
+                {outcome.result.leftOut > 0 && (
+                  <span style={{ gridColumn: "1 / -1", color: "var(--text-2)" }}>
+                    {outcome.result.leftOut} {outcome.result.leftOut === 1 ? "point" : "points"} without a Y error left out of the weighted fit
+                  </span>
+                )}
                 {outcome.result.message && <span style={{ gridColumn: "1 / -1", color: "var(--danger)" }}>{outcome.result.message}</span>}
               </div>
             )}
@@ -246,5 +254,56 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * A number that may be left empty, meaning automatic (a fit range end: the first or last point). Only the fit
+ * panel's own state changes, so no undo step is involved; the shared NumberField treats an empty field as a
+ * cancelled edit.
+ */
+function OptionalNumber({ value, onCommit, disabled, placeholder, title }: { value: number | null; onCommit: (v: number | null) => void; disabled?: boolean; placeholder?: string; title?: string }) {
+  const fmt = (n: number | null) => (n === null ? "" : String(Number(n.toPrecision(8))));
+  const [text, setText] = useState(fmt(value));
+  const focused = useRef(false);
+  const cancelled = useRef(false);
+  useEffect(() => {
+    if (!focused.current) setText(fmt(value));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value]);
+  const commit = () => {
+    focused.current = false;
+    if (cancelled.current) {
+      cancelled.current = false;
+      return;
+    }
+    const t = text.trim();
+    if (t === "") return onCommit(null);
+    const n = Number(t);
+    if (Number.isFinite(n)) onCommit(n);
+    else setText(fmt(value)); // no number: back to what it was
+  };
+  return (
+    <input
+      className="input"
+      type="number"
+      step="any"
+      value={text}
+      disabled={disabled}
+      placeholder={placeholder}
+      title={title}
+      onFocus={() => (focused.current = true)}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+        else if (e.key === "Escape") {
+          cancelled.current = true;
+          setText(fmt(value));
+          (e.target as HTMLInputElement).blur();
+        }
+        e.stopPropagation();
+      }}
+    />
   );
 }

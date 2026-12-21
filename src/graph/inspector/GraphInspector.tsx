@@ -1,12 +1,12 @@
-import { useStore } from "../../model/store";
+import { oneUndoStep, useStore } from "../../model/store";
 import { defaultColormap, newAxis } from "../../model/defaults";
 import type { Axis, BandConnect, DataLabels, Graph, Layer, LineConnect, LineStyle, MarkerShape, NumberFormat, Plot, Selection, TextItem } from "../../model/types";
-import { CheckField, ColorField, FontFields, Group, InTab, InspectorPanel, NumberField, OpacityField, PanelTabs, Row, Segmented, SelectField, TextField } from "../../ui/Fields";
+import { CheckField, ColorField, FontFields, Group, InTab, InspectorPanel, NumberField, OpacityField, PanelTabs, RangeInput, Row, Segmented, SelectField, TextField } from "../../ui/Fields";
 import { Icon } from "../../ui/Icon";
 import { reorderRow } from "../../ui/reorder";
-import { axisLookOf, layoutGraph, layoutLayer, CANVAS_MARGIN_MM } from "../layout";
+import { axisLookOf, layoutGraph, layoutLayer, CANVAS_MARGIN_MM, type LayerLayout } from "../layout";
 import { useMemo, useRef, useState } from "react";
-import { SYMBOL_LIST } from "../textMarkup";
+import { SYMBOL_LIST, markupToPlain } from "../textMarkup";
 import { defaultHistogramOptions } from "../data";
 import { shapeSmoothing } from "../paths";
 import { useDialogs } from "../../app/dialogs";
@@ -34,7 +34,8 @@ function CoordModeField({ graph, layer, mode, onSwitch }: { graph: Graph; layer:
   );
 }
 import { confirmDialog } from "../../ui/confirm";
-import { AddPlotBlock, PlotSourceFields } from "./PlotSourceFields";
+import { AddPlotBlock, PlotSourceFields, isMatrixType } from "./PlotSourceFields";
+import { parseNumberList, positiveLogLimits, remapSourceToSheet } from "./edits";
 import { BreaksEditor } from "./BreaksEditor";
 import { formatCustomTicks, parseCustomTicks } from "../customTicks";
 import { PALETTES, paletteIdOf } from "../../model/palettes";
@@ -319,6 +320,14 @@ function LayerInspector({ graph, layer }: { graph: Graph; layer: Layer }) {
       }
     });
   const f = layer.frame;
+  // Duplicate, Copy and Delete act on every selected layer, in the figure's drawing order
+  const pickedIds = new Set([layer.id, ...others.map((x) => x.layerId)]);
+  const picked = graph.layers.filter((l) => pickedIds.has(l.id));
+  const duplicate = () => {
+    const ids = oneUndoStep(() => picked.map((l) => st.getState().addLayer(graph.id, l)));
+    const sel = ids.map((layerId): Selection => ({ kind: "layer", graphId: graph.id, layerId }));
+    st.getState().selectMany(sel[0], sel.slice(1));
+  };
   return (
     <InspectorPanel kind="layer" defaultOpen="Plots" tabs={LAYER_TABS}>
       <Head icon="layer" title={layer.name} />
@@ -334,14 +343,25 @@ function LayerInspector({ graph, layer }: { graph: Graph; layer: Layer }) {
           <CheckField label="Visible" checked={!layer.hidden} onChange={(v) => upd((l) => setLayerShown(l, v))} />
         </Row>
         <Row wrap label="">
-          <button className="btn small" onClick={() => st.getState().setSelection({ kind: "layer", graphId: graph.id, layerId: st.getState().addLayer(graph.id, layer) })}>
+          <button className="btn small" title={picked.length > 1 ? `Duplicate the ${picked.length} selected layers` : undefined} onClick={duplicate}>
             Duplicate
           </button>
-          <button className="btn small" title={`Copy the layer; paste it into any graph with ${formatKeys("Mod+V")}`} onClick={() => st.getState().setLayerClipboard([layer])}>
+          <button className="btn small" title={`Copy the ${picked.length > 1 ? `${picked.length} selected layers` : "layer"}; paste ${picked.length > 1 ? "them" : "it"} into any graph with ${formatKeys("Mod+V")}`} onClick={() => st.getState().setLayerClipboard(picked)}>
             Copy
           </button>
-          <button className="btn small" disabled={graph.layers.length < 2} onClick={() => void confirmDialog("Delete this layer and its plots?").then((ok) => ok && st.getState().deleteLayer(graph.id, layer.id))}>
-            Delete
+          <button
+            className="btn small"
+            disabled={graph.layers.length <= picked.length}
+            title={graph.layers.length <= picked.length ? "A figure keeps at least one layer" : undefined}
+            onClick={() =>
+              void confirmDialog(picked.length > 1 ? `Delete the ${picked.length} selected layers and their plots?` : "Delete this layer and its plots?").then((ok) => {
+                if (!ok) return;
+                st.getState().deleteLayers(graph.id, picked.map((l) => l.id));
+                st.getState().selectMany({ kind: "canvas", graphId: graph.id }, []);
+              })
+            }
+          >
+            {picked.length > 1 ? `Delete ${picked.length}` : "Delete"}
           </button>
         </Row>
       </Group>
@@ -460,7 +480,25 @@ function AxisInspector({ graph, layer, which }: { graph: Graph; layer: Layer; wh
   const others = useCoSelected("axis").filter((x) => !(x.layerId === layer.id && x.axis === which));
   if (!axis) return null;
   const scale = which === "x" ? ll.x.scale : which === "y" ? ll.y.scale : which === "y2" ? ll.y2?.scale : ll.zScale;
-  const eff = scale ? { from: scale.from, to: scale.to, step: scale.step } : { from: axis.from, to: axis.to, step: axis.majorStep ?? 1 };
+  const drawn = scale ? { from: scale.from, to: scale.to, step: scale.step } : { from: axis.from, to: axis.to, step: axis.majorStep ?? 1 };
+  // the range in the order it is stored: "Reversed" flips it when the scale is built, so the drawn (flipped) ends are
+  // put back before they are shown in the fields or stored as manual limits
+  const eff = axis.reversed && scale && !scale.categories ? { from: drawn.to, to: drawn.from, step: drawn.step } : drawn;
+  /** The automatic range this axis would have as `scale` (unflipped): what a log axis falls back to. */
+  const autoRangeAs = (l: Layer, w: typeof which, sc: Axis["scale"]): { from: number; to: number } => {
+    const a = l.axes[w];
+    if (!a) return { from: 1, to: 1000 };
+    const probe: Layer = { ...l, axes: { ...l.axes, [w]: { ...a, scale: sc, auto: true, reversed: undefined, breaks: [] } } };
+    const pl = layoutLayer(st.getState().project, probe);
+    const s = w === "x" ? pl.x.scale : w === "y" ? pl.y.scale : w === "y2" ? pl.y2?.scale : pl.zScale;
+    return s ? { from: Math.min(s.from, s.to), to: Math.max(s.from, s.to) } : { from: 1, to: 1000 };
+  };
+  /** On a log axis a limit must be above 0: a typed 0 or less is refused (the field then shows the stored value). */
+  const setLimit = (end: "from" | "to", v: number) =>
+    upd((a) => {
+      if (isLogScale(a.scale) && !(v > 0)) return;
+      a[end] = v;
+    });
   // edits apply to every selected axis (any layer) in one undo step
   const upd = (fn: (a: Axis) => void) =>
     others.length === 0
@@ -519,35 +557,70 @@ function AxisInspector({ graph, layer, which }: { graph: Graph; layer: Layer; wh
               { value: "log2", label: "Log₂" },
               { value: "ln", label: "ln" },
             ]}
-            onChange={(v) =>
-              upd((a) => {
-                const wasLog = isLogScale(a.scale);
-                a.scale = v;
-                // sensible default minor ticks when switching families
-                if (isLogScale(v) && !wasLog) a.minorCount = v === "log" ? 8 : 1;
-                if (!isLogScale(v) && wasLog) a.minorCount = 1;
-              })
-            }
+            onChange={(v) => {
+              // a manual range that reaches 0 or below cannot be drawn on a log axis: give each such axis positive
+              // limits the fields can show (from its data), instead of silently drawing an automatic range
+              const project = st.getState().project;
+              const g0 = project.graphs.find((x) => x.id === graph.id);
+              const fixes = new Map<string, { from: number; to: number }>();
+              if (isLogScale(v) && g0) {
+                for (const ref of [{ layerId: layer.id, axis: which }, ...others]) {
+                  const l = g0.layers.find((x) => x.id === ref.layerId);
+                  const a = l?.axes[ref.axis];
+                  if (!l || !a || a.auto || (a.from > 0 && a.to > 0)) continue;
+                  fixes.set(ref.layerId + ":" + ref.axis, positiveLogLimits(a.from, a.to, autoRangeAs(l, ref.axis, v)));
+                }
+              }
+              st.getState().updateGraph(graph.id, (g) => {
+                for (const ref of [{ layerId: layer.id, axis: which }, ...others]) {
+                  const a = g.layers.find((l) => l.id === ref.layerId)?.axes[ref.axis];
+                  if (!a) continue;
+                  const wasLog = isLogScale(a.scale);
+                  a.scale = v;
+                  // a step means different things on linear and log axes (values vs. powers), so it starts over
+                  if (isLogScale(v) !== wasLog) a.majorStep = null;
+                  // sensible default minor ticks when switching families
+                  if (isLogScale(v) && !wasLog) a.minorCount = v === "log" ? 8 : 1;
+                  if (!isLogScale(v) && wasLog) a.minorCount = 1;
+                  const fix = fixes.get(ref.layerId + ":" + ref.axis);
+                  if (fix) Object.assign(a, fix);
+                }
+              });
+            }}
           />
         </Row>
         <Row label="">
           <CheckField
             label="Auto range"
             checked={axis.auto}
-            onChange={(v) =>
-              upd((a) => {
-                a.auto = v;
-                if (!v) {
-                  a.from = eff.from;
-                  a.to = eff.to;
+            onChange={(v) => {
+              // each axis keeps the range it is drawn with, in stored order (so Reversed still reverses it)
+              const project = st.getState().project;
+              const g0 = project.graphs.find((x) => x.id === graph.id);
+              const ranges = new Map<string, { from: number; to: number }>();
+              for (const ref of [{ layerId: layer.id, axis: which }, ...others]) {
+                const l = g0?.layers.find((x) => x.id === ref.layerId);
+                const a = l?.axes[ref.axis];
+                if (!l || !a) continue;
+                const pl = layoutLayer(project, l);
+                const s = ref.axis === "x" ? pl.x.scale : ref.axis === "y" ? pl.y.scale : ref.axis === "y2" ? pl.y2?.scale : pl.zScale;
+                if (s) ranges.set(ref.layerId + ":" + ref.axis, a.reversed && !s.categories ? { from: s.to, to: s.from } : { from: s.from, to: s.to });
+              }
+              st.getState().updateGraph(graph.id, (g) => {
+                for (const ref of [{ layerId: layer.id, axis: which }, ...others]) {
+                  const a = g.layers.find((l) => l.id === ref.layerId)?.axes[ref.axis];
+                  if (!a) continue;
+                  a.auto = v;
+                  const r = ranges.get(ref.layerId + ":" + ref.axis);
+                  if (!v && r) Object.assign(a, r);
                 }
-              })
-            }
+              });
+            }}
           />
         </Row>
-        <Row label="From · To">
-          <NumberField value={axis.auto ? eff.from : axis.from} placeholder="from" disabled={axis.auto} onCommit={(v) => upd((a) => void (a.from = v))} />
-          <NumberField value={axis.auto ? eff.to : axis.to} placeholder="to" disabled={axis.auto} onCommit={(v) => upd((a) => void (a.to = v))} />
+        <Row label="From · To" title={isLogScale(axis.scale) ? "A logarithmic axis needs limits above 0" : undefined}>
+          <NumberField value={axis.auto ? eff.from : axis.from} placeholder="from" disabled={axis.auto} onCommit={(v) => setLimit("from", v)} />
+          <NumberField value={axis.auto ? eff.to : axis.to} placeholder="to" disabled={axis.auto} onCommit={(v) => setLimit("to", v)} />
         </Row>
         <Row label="">
           <CheckField label="Reversed (high values first)" checked={!!axis.reversed} onChange={(v) => upd((a) => void (a.reversed = v || undefined))} />
@@ -563,8 +636,8 @@ function AxisInspector({ graph, layer, which }: { graph: Graph; layer: Layer; wh
           />
         </Row>
         {(axis.majorMode ?? "step") === "step" ? (
-          <Row label="Major step">
-            <NumberField value={axis.majorStep} placeholder={isLogScale(axis.scale) ? "powers of the base" : `auto (${Number(eff.step.toPrecision(6))})`} disabled={isLogScale(axis.scale)} onCommit={(v) => upd((a) => void (a.majorStep = v > 0 ? v : null))} />
+          <Row label="Major step" title={isLogScale(axis.scale) ? "On a log axis the step counts powers of the base: 2 puts a label at every second power (1, 100, 10⁴ …). Empty = every power." : undefined}>
+            <NumberField value={axis.majorStep} placeholder={isLogScale(axis.scale) ? "every power" : `auto (${Number(eff.step.toPrecision(6))})`} allowEmpty onCommit={(v) => upd((a) => void (a.majorStep = v !== null && v > 0 ? v : null))} />
             <button className="btn small" disabled={axis.majorStep === null} onClick={() => upd((a) => void (a.majorStep = null))}>
               Auto
             </button>
@@ -579,7 +652,7 @@ function AxisInspector({ graph, layer, which }: { graph: Graph; layer: Layer; wh
         </Row>
         {which !== "z" && which !== "y2" && (
           <Row label="Crosses at" title={`Draw this axis across the data area at this ${which === "x" ? "Y" : "X"} value instead of on the frame edge`}>
-            <NumberField value={axis.crossAt ?? null} placeholder="frame edge" onCommit={(v) => upd((a) => void (a.crossAt = v))} />
+            <NumberField value={axis.crossAt ?? null} placeholder="frame edge" allowEmpty onCommit={(v) => upd((a) => void (a.crossAt = v))} />
             <button className="btn small" disabled={axis.crossAt == null} onClick={() => upd((a) => void (a.crossAt = null))}>
               Edge
             </button>
@@ -768,7 +841,7 @@ function PlotInspector({ graph, layer, plot }: { graph: Graph; layer: Layer; plo
   const groupSection = group ? <PlotGroupSection graph={graph} layer={layer} plot={plot} group={group} whole={wholeGroup} /> : null;
   return (
     <InspectorPanel kind={wholeGroup ? "plotGroup" : "plot"} defaultOpen={wholeGroup ? "Group" : "Plot"} tabs={PLOT_TABS}>
-      <Head icon="chart" title={wholeGroup ? `${group!.name} · ${members.length} curves` : plot.name || "Plot"} />
+      <Head icon="chart" title={wholeGroup ? `${group!.name} · ${members.length} curves` : markupToPlain(plot.name) || "Plot"} />
       <Breadcrumb graph={graph} layer={layer} />
       <PanelTabs />
       {wholeGroup && (
@@ -793,6 +866,8 @@ function PlotInspector({ graph, layer, plot }: { graph: Graph; layer: Layer; plo
               ]}
               onChange={(v) =>
                 upd((p) => {
+                  // only symbol and line plots change; a fit curve, histogram, bar or box selected with them stays what it is
+                  if (p.type !== "scatter" && p.type !== "line" && p.type !== "lineScatter") return;
                   p.type = v;
                   p.showMarkers = v !== "line";
                   p.showLine = v !== "scatter";
@@ -890,13 +965,20 @@ function PlotInspector({ graph, layer, plot }: { graph: Graph; layer: Layer; plo
       {isBar && <BarFields plot={plot} upd={upd} updAllBars={(fn) => st.getState().updateLayer(graph.id, layer.id, (l) => l.plots.filter((p) => p.type === "bar").forEach((p) => p.bar && fn(p.bar)))} sheet={sheet} />}
       {isBox && <BoxFields plot={plot} upd={upd} />}
       {((xyLike && plot.showMarkers) || isFunc || isBox || is3dScatter) && (
-        <Group title="Symbol">
-          {!xyLike && (
+        <Group title={isBox ? "Symbols" : "Symbol"}>
+          {!xyLike && !isBox && (
             <Row label="">
-              <CheckField label={isBox ? "Show outlier symbols" : "Show symbols"} checked={plot.showMarkers} onChange={(v) => upd((p) => void (p.showMarkers = v))} />
+              <CheckField label="Show symbols" checked={plot.showMarkers} onChange={(v) => upd((p) => void (p.showMarkers = v))} />
             </Row>
           )}
-          {plot.showMarkers && (
+          {isBox && (
+            // a box-type plot draws its symbols as plain circles in the plot color: only their size can be set here
+            // (which ones are shown is under Box ▸ Show, the fill of the box under Box ▸ Fill)
+            <Row label="Size (pt)" title="Size of the outliers, the data points and the mean mark">
+              <NumberField value={plot.marker.sizePt} step={0.5} min={0.1} onCommit={(v) => upd((p) => void (p.marker.sizePt = v))} style={{ width: 60 }} />
+            </Row>
+          )}
+          {!isBox && plot.showMarkers && (
           <>
           <Row label="Shape">
             <SelectField<MarkerShape>
@@ -919,7 +1001,7 @@ function PlotInspector({ graph, layer, plot }: { graph: Graph; layer: Layer; plo
           <Row label="Edge">
             <CheckField label="Plot color" checked={!plot.marker.edgeColor} onChange={(v) => upd((p) => void (p.marker.edgeColor = v ? null : "#000000"))} />
             {plot.marker.edgeColor && <ColorField value={plot.marker.edgeColor} onChange={(v) => upd((p) => void (p.marker.edgeColor = v))} />}
-            <NumberField value={plot.marker.edgeWidthPt ?? null} placeholder="auto" step={0.25} min={0} onCommit={(v) => upd((p) => void (p.marker.edgeWidthPt = v > 0 ? v : null))} style={{ width: 50 }} />
+            <NumberField value={plot.marker.edgeWidthPt ?? null} placeholder="auto" step={0.25} min={0} allowEmpty onCommit={(v) => upd((p) => void (p.marker.edgeWidthPt = v !== null && v > 0 ? v : null))} style={{ width: 50 }} />
             <span className="hint">pt</span>
           </Row>
           <Row label="Size (pt)">
@@ -954,6 +1036,8 @@ function PlotInspector({ graph, layer, plot }: { graph: Graph; layer: Layer; plo
         <>
         <Row label="Width (pt)">
           <NumberField value={plot.line.widthPt} step={0.25} min={0} onCommit={(v) => upd((p) => void (p.line.widthPt = v))} style={{ width: 60 }} />
+          {/* a box-type plot draws its lines solid and opaque: only the width applies */}
+          {!isBox && (
           <SelectField<LineStyle>
             value={plot.line.style}
             options={[
@@ -965,11 +1049,14 @@ function PlotInspector({ graph, layer, plot }: { graph: Graph; layer: Layer; plo
             ]}
             onChange={(v) => upd((p) => void (p.line.style = v))}
           />
+          )}
         </Row>
+        {!isBox && (
         <Row label="Opacity" title="Transparency of the line: 100 % is opaque">
           <OpacityField value={plot.line.opacity ?? 1} onChange={(v) => upd((p) => void (p.line.opacity = v >= 1 ? undefined : v))} />
         </Row>
-        {plot.line.style === "custom" && (
+        )}
+        {!isBox && plot.line.style === "custom" && (
           <Row label="Dash · gap (pt)" title="Illustrator-style pattern: dash, gap, dash, gap… in points">
             <TextField
               value={(plot.line.dashPt ?? []).join(" ")}
@@ -977,7 +1064,7 @@ function PlotInspector({ graph, layer, plot }: { graph: Graph; layer: Layer; plo
               placeholder="4 2 1 2"
               onCommit={(v) =>
                 upd((p) => {
-                  const arr = v.split(/[\s,]+/).map(Number).filter((x) => Number.isFinite(x) && x >= 0);
+                  const arr = parseNumberList(v).filter((x) => x >= 0);
                   p.line.dashPt = arr.length ? arr : [4, 2];
                 })
               }
@@ -1014,14 +1101,13 @@ function PlotInspector({ graph, layer, plot }: { graph: Graph; layer: Layer; plo
         )}
         {(xyLike || (is3dScatter && plot.joinPoints)) && plot.line.connect === "spline" && (
           <Row label="Smoothing" title="How far the line bends between points: 0 % gives straight segments, 100 % the full smooth curve">
-            <input
-              type="range"
+            <RangeInput
               min={0}
               max={100}
               step={5}
               value={Math.round((plot.line.smoothing ?? 1) * 100)}
-              onChange={(e) => {
-                const v = Number(e.target.value) / 100;
+              onChange={(pct) => {
+                const v = pct / 100;
                 upd((p) => void (p.line.smoothing = v >= 1 ? undefined : v));
               }}
               style={{ width: 90 }}
@@ -1159,7 +1245,7 @@ function PlotInspector({ graph, layer, plot }: { graph: Graph; layer: Layer; plo
                 />
               </Row>
               <Row label="Opacity">
-                <input type="range" min={0.05} max={1} step={0.05} value={plot.errorBars.bandOpacity ?? 0.2} onChange={(e) => upd((p) => void (p.errorBars.bandOpacity = Number(e.target.value)))} style={{ flex: 1 }} />
+                <RangeInput min={0.05} max={1} step={0.05} value={plot.errorBars.bandOpacity ?? 0.2} onChange={(v) => upd((p) => void (p.errorBars.bandOpacity = v))} style={{ flex: 1 }} />
                 <span className="hint" style={{ width: 36 }}>
                   {Math.round((plot.errorBars.bandOpacity ?? 0.2) * 100)}%
                 </span>
@@ -1184,8 +1270,8 @@ function PlotInspector({ graph, layer, plot }: { graph: Graph; layer: Layer; plo
         </Group>
       )}
       <InTab tab="data">
-        {isHist && <HistogramFields plot={plot} upd={upd} />}
-        {isFit && plot.fit && <FitSummary plot={plot} graph={graph} layer={layer} />}
+        {isHist && <HistogramFields graph={graph} layer={layer} plot={plot} upd={upd} />}
+        {isFit && plot.fit && <FitSummary plot={plot} graph={graph} layer={layer} updFits={(fn) => upd((p) => void (p.fit && fn(p.fit)))} />}
       </InTab>
       <Group title="Legend" tab="labels">
         <Row label="Name" title="The text of this plot's entry in the legend">
@@ -1208,7 +1294,25 @@ function PlotInspector({ graph, layer, plot }: { graph: Graph; layer: Layer; plo
         ) : isFunc ? (
           <div className="note">Computed from the expression; no sheet data.</div>
         ) : (
-          <PlotSourceFields source={plot.source} type={plot.type} onChange={(s) => upd((p) => void (p.source = s))} />
+          <PlotSourceFields
+            source={plot.source}
+            type={plot.type}
+            onChange={(_next, change) => {
+              // only what was picked goes to each selected plot; a new sheet maps each plot's own columns
+              const sheetsNow = st.getState().project.sheets;
+              upd((p) => {
+                // fit curves, functions and matrix plots read their data another way
+                if (p.type === "fitCurve" || p.type === "function" || isMatrixType(p.type)) return;
+                if (change.kind === "column") {
+                  if (change.key === "yColId") p.source.yColId = change.colId ?? "";
+                  else p.source[change.key] = change.colId;
+                } else if (change.kind === "sheet") {
+                  const to = sheetsNow.find((s) => s.id === change.sheetId);
+                  if (to && p.source.sheetId !== to.id) p.source = remapSourceToSheet(p.source, sheetsNow.find((s) => s.id === p.source.sheetId), to);
+                }
+              });
+            }}
+          />
         )}
         {xyLike && (
           <Row label="">
@@ -1239,8 +1343,19 @@ function PlotInspector({ graph, layer, plot }: { graph: Graph; layer: Layer; plo
   );
 }
 
-function HistogramFields({ plot, upd }: { plot: Plot; upd: (fn: (p: Plot) => void) => void }) {
+/** The bin range a histogram is drawn with now (its first and last bin edges), or null without bins. */
+function binRangeOf(graphId: string, plotId: string): { from: number; to: number } | null {
+  const project = useStore.getState().project;
+  const l = project.graphs.find((g) => g.id === graphId)?.layers.find((x) => x.plots.some((p) => p.id === plotId));
+  const bins = l ? layoutLayer(project, l).bins.get(plotId) : undefined;
+  return bins?.length ? { from: bins[0].x0, to: bins[bins.length - 1].x1 } : null;
+}
+
+function HistogramFields({ graph, layer, plot, upd }: { graph: Graph; layer: Layer; plot: Plot; upd: (fn: (p: Plot) => void) => void }) {
   const h = plot.histogram ?? defaultHistogramOptions();
+  const sheets = useStore((s) => s.project.sheets);
+  // the range the bins cover now, shown while the range is automatic
+  const shown = useMemo(() => (h.rangeAuto ? binRangeOf(graph.id, plot.id) : null), [h.rangeAuto, sheets, layer, graph.id, plot.id]);
   const u = (fn: (o: NonNullable<Plot["histogram"]>) => void) =>
     upd((p) => {
       if (!p.histogram) p.histogram = defaultHistogramOptions();
@@ -1287,11 +1402,27 @@ function HistogramFields({ plot, upd }: { plot: Plot; upd: (fn: (p: Plot) => voi
         </Row>
       )}
       <Row label="">
-        <CheckField label="Auto range" checked={h.rangeAuto} onChange={(v) => u((o) => void (o.rangeAuto = v))} />
+        <CheckField
+          label="Auto range"
+          checked={h.rangeAuto}
+          onChange={(v) => {
+            // each histogram keeps the range its bins cover now, instead of jumping to the stored default (binRangeOf
+            // reads the project as it is before this write)
+            upd((p) => {
+              if (p.type !== "histogram") return;
+              if (!p.histogram) p.histogram = defaultHistogramOptions();
+              if (!v && p.histogram.rangeAuto) {
+                const r = binRangeOf(graph.id, p.id);
+                if (r) Object.assign(p.histogram, r);
+              }
+              p.histogram.rangeAuto = v;
+            });
+          }}
+        />
       </Row>
       <Row label="From · To">
-        <NumberField value={h.from} disabled={h.rangeAuto} onCommit={(v) => u((o) => void (o.from = v))} />
-        <NumberField value={h.to} disabled={h.rangeAuto} onCommit={(v) => u((o) => void (o.to = v))} />
+        <NumberField value={shown ? shown.from : h.from} disabled={h.rangeAuto} onCommit={(v) => u((o) => void (o.from = v))} />
+        <NumberField value={shown ? shown.to : h.to} disabled={h.rangeAuto} onCommit={(v) => u((o) => void (o.to = v))} />
       </Row>
       <Row label="Normalize">
         <SelectField
@@ -1311,8 +1442,8 @@ function HistogramFields({ plot, upd }: { plot: Plot; upd: (fn: (p: Plot) => voi
   );
 }
 
-function FitSummary({ plot, graph, layer }: { plot: Plot; graph: Graph; layer: Layer }) {
-  const st = useStore;
+/** `updFits` applies a change to the fit of every selected fit curve (bands and Frozen act on the whole selection). */
+function FitSummary({ plot, graph, layer, updFits }: { plot: Plot; graph: Graph; layer: Layer; updFits: (fn: (f: NonNullable<Plot["fit"]>) => void) => void }) {
   const fit = plot.fit!;
   const f = (x: number) => (Number.isFinite(x) ? Number(x.toPrecision(5)).toString() : "–");
   return (
@@ -1339,10 +1470,10 @@ function FitSummary({ plot, graph, layer }: { plot: Plot; graph: Graph; layer: L
         )}
       </div>
       <Row label="">
-        <CheckField label="95% confidence band" checked={fit.showBand} onChange={(v) => st.getState().updatePlot(graph.id, layer.id, plot.id, (p) => void (p.fit!.showBand = v))} />
+        <CheckField label="95% confidence band" checked={fit.showBand} onChange={(v) => updFits((f) => void (f.showBand = v))} />
       </Row>
       <Row label="">
-        <CheckField label="95% prediction band" checked={!!fit.showPredBand} onChange={(v) => st.getState().updatePlot(graph.id, layer.id, plot.id, (p) => void (p.fit!.showPredBand = v))} />
+        <CheckField label="95% prediction band" checked={!!fit.showPredBand} onChange={(v) => updFits((f) => void (f.showPredBand = v))} />
       </Row>
       <Row label="">
         <button
@@ -1359,7 +1490,7 @@ function FitSummary({ plot, graph, layer }: { plot: Plot; graph: Graph; layer: L
         </button>
       </Row>
       <Row label="">
-        <CheckField label="Frozen (don't refit on data change)" checked={fit.frozen} onChange={(v) => st.getState().updatePlot(graph.id, layer.id, plot.id, (p) => void (p.fit!.frozen = v))} />
+        <CheckField label="Frozen (don't refit on data change)" checked={fit.frozen} onChange={(v) => updFits((f) => void (f.frozen = v))} />
       </Row>
       <Row label="">
         <button className="btn small" onClick={() => useDialogs.getState().setFitDialog({ graphId: graph.id, layerId: layer.id, plotId: fit.sourcePlotId })}>
@@ -1497,19 +1628,45 @@ function ShapeInspector({ graph, layer, shape }: { graph: Graph; layer: Layer; s
   const wMm = Math.abs(mmBounds.x2 - mmBounds.x1);
   const hMm = Math.abs(mmBounds.y2 - mmBounds.y1);
   const cropMode = useDialogs((s) => s.cropShapeId);
+  /**
+   * An edit measured on each selected shape itself (size, crop): every picture keeps its own position and is resized
+   * or cropped relative to its own bounds, in mm through the layout of its own layer.
+   */
+  const updEach = (fn: (s: Shape, mm: { x1: number; y1: number; x2: number; y2: number }, ll: LayerLayout) => void) => {
+    const project = st.getState().project;
+    const g0 = project.graphs.find((x) => x.id === graph.id);
+    const targets = [{ layerId: layer.id, shapeId: shape.id }, ...sameKind];
+    const geo = new Map<string, { mm: { x1: number; y1: number; x2: number; y2: number }; ll: LayerLayout }>();
+    for (const t of targets) {
+      const l = g0?.layers.find((x) => x.id === t.layerId);
+      const sh = l?.shapes?.find((x) => x.id === t.shapeId);
+      if (!l || !sh) continue;
+      const lay = layoutLayer(project, l);
+      geo.set(t.layerId + ":" + t.shapeId, { mm: lay.shapeMm.get(sh.id) ?? { x1: sh.x1, y1: sh.y1, x2: sh.x2, y2: sh.y2 }, ll: lay });
+    }
+    st.getState().updateGraph(graph.id, (g) => {
+      for (const t of targets) {
+        const sh = g.layers.find((l) => l.id === t.layerId)?.shapes?.find((x) => x.id === t.shapeId);
+        const ge = geo.get(t.layerId + ":" + t.shapeId);
+        if (sh && ge) fn(sh, ge.mm, ge.ll);
+      }
+    });
+  };
   /** Change one crop edge by a percentage of the full picture; the visible part shrinks/grows on that side. */
   const setCropPct = (side: "l" | "r" | "t" | "b", pct: number) =>
-    upd((s) => {
+    updEach((s, mm, sll) => {
       const c = { ...(s.crop ?? { x: 0, y: 0, w: 1, h: 1 }) };
       const f = Math.min(0.98, Math.max(0, pct / 100));
-      const x0 = Math.min(mmBounds.x1, mmBounds.x2);
-      const y0 = Math.min(mmBounds.y1, mmBounds.y2);
-      const fullW = wMm / c.w;
-      const fullH = hMm / c.h;
+      const x0 = Math.min(mm.x1, mm.x2);
+      const y0 = Math.min(mm.y1, mm.y2);
+      const w0 = Math.abs(mm.x2 - mm.x1);
+      const h0 = Math.abs(mm.y2 - mm.y1);
+      const fullW = w0 / c.w;
+      const fullH = h0 / c.h;
       let nx0 = x0;
       let ny0 = y0;
-      let nx1 = x0 + wMm;
-      let ny1 = y0 + hMm;
+      let nx1 = x0 + w0;
+      let ny1 = y0 + h0;
       if (side === "l") {
         const nf = Math.min(f, c.x + c.w - 0.02);
         nx0 = x0 + (nf - c.x) * fullW;
@@ -1529,31 +1686,35 @@ function ShapeInspector({ graph, layer, shape }: { graph: Graph; layer: Layer; s
         ny1 = y0 + (bottom - c.y) * fullH;
         c.h = bottom - c.y;
       }
-      const a = s.coord === "data" ? ll.toData(nx0, ny0) : { x: nx0, y: ny0 };
-      const b = s.coord === "data" ? ll.toData(nx1, ny1) : { x: nx1, y: ny1 };
+      const a = s.coord === "data" ? sll.toData(nx0, ny0) : { x: nx0, y: ny0 };
+      const b = s.coord === "data" ? sll.toData(nx1, ny1) : { x: nx1, y: ny1 };
       Object.assign(s, { x1: a.x, y1: a.y, x2: b.x, y2: b.y, crop: c.x === 0 && c.y === 0 && c.w === 1 && c.h === 1 ? undefined : c });
     });
   const resetCrop = () =>
-    upd((s) => {
+    updEach((s, mm, sll) => {
       const c = s.crop;
       if (!c) return;
-      const x0 = Math.min(mmBounds.x1, mmBounds.x2);
-      const y0 = Math.min(mmBounds.y1, mmBounds.y2);
-      const fullW = wMm / c.w;
-      const fullH = hMm / c.h;
+      const x0 = Math.min(mm.x1, mm.x2);
+      const y0 = Math.min(mm.y1, mm.y2);
+      const fullW = Math.abs(mm.x2 - mm.x1) / c.w;
+      const fullH = Math.abs(mm.y2 - mm.y1) / c.h;
       const nx0 = x0 - c.x * fullW;
       const ny0 = y0 - c.y * fullH;
-      const a = s.coord === "data" ? ll.toData(nx0, ny0) : { x: nx0, y: ny0 };
-      const b = s.coord === "data" ? ll.toData(nx0 + fullW, ny0 + fullH) : { x: nx0 + fullW, y: ny0 + fullH };
+      const a = s.coord === "data" ? sll.toData(nx0, ny0) : { x: nx0, y: ny0 };
+      const b = s.coord === "data" ? sll.toData(nx0 + fullW, ny0 + fullH) : { x: nx0 + fullW, y: ny0 + fullH };
       Object.assign(s, { x1: a.x, y1: a.y, x2: b.x, y2: b.y, crop: undefined });
     });
-  const setSizeMm = (w: number, h: number) =>
-    upd((s) => {
-      // keep the top-left corner, resize toward the bottom-right
-      const x0 = Math.min(mmBounds.x1, mmBounds.x2);
-      const y0 = Math.min(mmBounds.y1, mmBounds.y2);
-      const a = s.coord === "data" ? ll.toData(x0, y0) : { x: x0, y: y0 };
-      const b = s.coord === "data" ? ll.toData(x0 + w, y0 + h) : { x: x0 + w, y: y0 + h };
+  /** New size per picture from its own width and height (mm); each keeps its top-left corner and grows toward the bottom-right. */
+  const setSizeMm = (size: (w: number, h: number, s: Shape) => { w: number; h: number } | null) =>
+    updEach((s, mm, sll) => {
+      const w0 = Math.abs(mm.x2 - mm.x1);
+      const h0 = Math.abs(mm.y2 - mm.y1);
+      const n = size(w0, h0, s);
+      if (!n) return;
+      const x0 = Math.min(mm.x1, mm.x2);
+      const y0 = Math.min(mm.y1, mm.y2);
+      const a = s.coord === "data" ? sll.toData(x0, y0) : { x: x0, y: y0 };
+      const b = s.coord === "data" ? sll.toData(x0 + n.w, y0 + n.h) : { x: x0 + n.w, y: y0 + n.h };
       Object.assign(s, { x1: a.x, y1: a.y, x2: b.x, y2: b.y });
     });
   return (
@@ -1620,14 +1781,13 @@ function ShapeInspector({ graph, layer, shape }: { graph: Graph; layer: Layer; s
         )}
         {isPoints && (
           <Row label="Smoothing" title="0 % joins the points with straight segments, 100 % draws a spline through them">
-            <input
-              type="range"
+            <RangeInput
               min={0}
               max={100}
               step={5}
               value={Math.round(shapeSmoothing(shape) * 100)}
-              onChange={(e) => {
-                const v = Number(e.target.value) / 100;
+              onChange={(pct) => {
+                const v = pct / 100;
                 upd((s) => {
                   s.smoothing = v;
                   delete s.smooth;
@@ -1653,7 +1813,7 @@ function ShapeInspector({ graph, layer, shape }: { graph: Graph; layer: Layer; s
         )}
         {shape.kind === "rect" && (
           <Row label="Rounded corners" title="Radius of the corners; 0 gives square corners">
-            <input type="range" min={0} max={20} step={0.5} value={shape.cornerRadiusMm ?? 0} onChange={(e) => upd((s) => void (s.cornerRadiusMm = Number(e.target.value) > 0 ? Number(e.target.value) : undefined))} style={{ flex: 1, minWidth: 30 }} />
+            <RangeInput min={0} max={20} step={0.5} value={shape.cornerRadiusMm ?? 0} onChange={(v) => upd((s) => void (s.cornerRadiusMm = v > 0 ? v : undefined))} style={{ flex: 1, minWidth: 30 }} />
             <NumberField value={shape.cornerRadiusMm ?? 0} step={0.5} min={0} onCommit={(v) => upd((s) => void (s.cornerRadiusMm = v > 0 ? v : undefined))} style={{ width: 52 }} />
             <span className="hint">mm</span>
           </Row>
@@ -1669,8 +1829,8 @@ function ShapeInspector({ graph, layer, shape }: { graph: Graph; layer: Layer; s
             </Row>
           )}
           <Row label="Size (mm)">
-            <NumberField value={Number(wMm.toFixed(2))} step={1} min={0.1} onCommit={(v) => setSizeMm(v, shape.lockAspect !== false && wMm > 0 ? (v * hMm) / wMm : hMm)} />
-            <NumberField value={Number(hMm.toFixed(2))} step={1} min={0.1} onCommit={(v) => setSizeMm(shape.lockAspect !== false && hMm > 0 ? (v * wMm) / hMm : wMm, v)} />
+            <NumberField value={Number(wMm.toFixed(2))} step={1} min={0.1} onCommit={(v) => v > 0 && setSizeMm((w, h, s) => ({ w: v, h: s.lockAspect !== false && w > 0 ? (v * h) / w : h }))} />
+            <NumberField value={Number(hMm.toFixed(2))} step={1} min={0.1} onCommit={(v) => v > 0 && setSizeMm((w, h, s) => ({ w: s.lockAspect !== false && h > 0 ? (v * w) / h : w, h: v }))} />
           </Row>
           <Row label="">
             <CheckField label="Keep proportions" checked={shape.lockAspect !== false} onChange={(v) => upd((s) => void (s.lockAspect = v))} />
@@ -1680,7 +1840,7 @@ function ShapeInspector({ graph, layer, shape }: { graph: Graph; layer: Layer; s
               className="btn small"
               title="Width and height from the pixel size at 96 dpi"
               disabled={!shape.naturalW || !shape.naturalH}
-              onClick={() => shape.naturalW && shape.naturalH && setSizeMm((shape.naturalW * (shape.crop?.w ?? 1)) / (96 / 25.4), (shape.naturalH * (shape.crop?.h ?? 1)) / (96 / 25.4))}
+              onClick={() => setSizeMm((_w, _h, s) => (s.naturalW && s.naturalH ? { w: (s.naturalW * (s.crop?.w ?? 1)) / (96 / 25.4), h: (s.naturalH * (s.crop?.h ?? 1)) / (96 / 25.4) } : null))}
             >
               Natural size
             </button>
@@ -1727,7 +1887,7 @@ function ShapeInspector({ graph, layer, shape }: { graph: Graph; layer: Layer; s
             </button>
           </Row>
           <Row label="Opacity">
-            <input type="range" min={0} max={1} step={0.05} value={shape.opacity ?? 1} onChange={(e) => upd((s) => void (s.opacity = Number(e.target.value)))} style={{ flex: 1 }} />
+            <RangeInput min={0} max={1} step={0.05} value={shape.opacity ?? 1} onChange={(v) => upd((s) => void (s.opacity = v))} style={{ flex: 1 }} />
             <span className="hint" style={{ width: 36 }}>
               {Math.round((shape.opacity ?? 1) * 100)}%
             </span>
@@ -1759,7 +1919,7 @@ function ShapeInspector({ graph, layer, shape }: { graph: Graph; layer: Layer; s
               mono
               onCommit={(v) =>
                 upd((s) => {
-                  const arr = v.split(/[\s,]+/).map(Number).filter((x) => Number.isFinite(x) && x >= 0);
+                  const arr = parseNumberList(v).filter((x) => x >= 0);
                   s.dashPt = arr.length ? arr : [4, 2];
                 })
               }
@@ -1807,7 +1967,7 @@ function ShapeInspector({ graph, layer, shape }: { graph: Graph; layer: Layer; s
                 <ColorField value={shape.fill} onChange={(v) => upd((s) => void (s.fill = v))} />
               </Row>
               <Row label="Opacity">
-                <input type="range" min={0} max={1} step={0.05} value={shape.fillOpacity} onChange={(e) => upd((s) => void (s.fillOpacity = Number(e.target.value)))} style={{ flex: 1 }} />
+                <RangeInput min={0} max={1} step={0.05} value={shape.fillOpacity} onChange={(v) => upd((s) => void (s.fillOpacity = v))} style={{ flex: 1 }} />
                 <span className="hint" style={{ width: 36 }}>
                   {Math.round(shape.fillOpacity * 100)}%
                 </span>
