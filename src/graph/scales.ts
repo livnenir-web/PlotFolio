@@ -135,22 +135,29 @@ export function buildScale(axis: Axis, range: [number, number], dataExtent: [num
   const usable = Math.max(1e-6, totalRange - totalGap);
 
   // domain pieces, each with its own scale kind and tick settings
-  const pieces: { from: number; to: number; scale: ScaleKind; step: number; minor: number; logStep: number | null }[] = [];
+  const pieces: { from: number; to: number; scale: ScaleKind; step: number; minor: number; logStep: number | null; autoStep: boolean }[] = [];
   let cursor = lo;
   const pushPiece = (pf: number, pt: number, b: (typeof breaks)[number] | null) => {
     let sc: ScaleKind = b ? (b.after?.scale ?? axis.scale) : axis.scale;
     if (isLogScale(sc) && pf <= 0) sc = "linear"; // a log segment needs positive values
     let st: number;
+    // with breaks, each linear segment without a typed step gets a step of its own, chosen below from its length
+    let autoStep = false;
     if (isLogScale(sc)) st = 1;
-    else if (!b) st = breaks.length && !(axis.majorStep && axis.majorStep > 0) ? niceStep(Math.abs(pt - pf)) : step; // with breaks, each segment gets its own nice step
-    else if (b.after?.majorStep && b.after.majorStep > 0) st = b.after.majorStep;
+    else if (!b) {
+      autoStep = breaks.length > 0 && !(axis.majorStep && axis.majorStep > 0);
+      st = autoStep ? niceStep(Math.abs(pt - pf)) : step;
+    } else if (b.after?.majorStep && b.after.majorStep > 0) st = b.after.majorStep;
     else if (axis.majorStep && axis.majorStep > 0) st = axis.majorStep; // an explicit axis step applies to every linear segment
-    else st = niceStep(Math.abs(pt - pf));
+    else {
+      autoStep = true;
+      st = niceStep(Math.abs(pt - pf));
+    }
     const minor = b && b.after?.minorCount != null ? Math.max(0, Math.round(b.after.minorCount)) : isLogScale(sc) !== isLogScale(axis.scale) ? (sc === "log" ? 8 : 1) : axis.minorCount;
     // on a log segment a typed major step counts in powers of the base
     const own = isLogScale(axis.scale) ? axis.majorStep : null;
     const logStep = isLogScale(sc) ? ((b ? b.after?.majorStep : null) ?? own ?? null) : null;
-    pieces.push({ from: pf, to: pt, scale: sc, step: st, minor, logStep });
+    pieces.push({ from: pf, to: pt, scale: sc, step: st, minor, logStep, autoStep });
   };
   breaks.forEach((b, i) => {
     pushPiece(cursor, b.from, i === 0 ? null : breaks[i - 1]);
@@ -189,6 +196,9 @@ export function buildScale(axis: Axis, range: [number, number], dataExtent: [num
   let start = 0;
   pieces.forEach((p, i) => {
     const s1 = i < breaks.length ? gapStart[i] : totalRange;
+    // An automatic step suits the length of its segment: about one interval per 8 mm, five at most (what an axis
+    // without breaks gets), one at least. A short segment so gets few ticks instead of labels printed over each other.
+    if (p.autoStep) p.step = niceStep(Math.abs(p.to - p.from), Math.min(5, Math.max(1, (s1 - start) / 8)));
     segments.push({ from: p.from, to: p.to, r0: base + stepDir * start, r1: base + stepDir * s1, scale: p.scale, step: p.step });
     if (i < breaks.length) {
       gaps.push([base + stepDir * gapStart[i], base + stepDir * (gapStart[i] + breaks[i].gapMm)]);

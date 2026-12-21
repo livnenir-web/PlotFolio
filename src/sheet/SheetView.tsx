@@ -799,6 +799,11 @@ function FormulaBar({ sheet, colIndex, inputRef }: { sheet: Sheet; colIndex: num
         className="input mono"
         style={{ flex: 1, maxWidth: 520 }}
         placeholder="Formula, e.g. B*2, log10(A), (C-mean(C))/std(C), Time/60 — row index is i"
+        title={
+          "A formula fills this column row by row. Name a column by its letter (A, B) or by its name (Time, λ_max); i is the row number, n the number of rows.\n" +
+          "Functions on single values: sqrt, exp, ln, log10, abs, round, sin, cos … and if(condition, a, b).\n" +
+          "Functions on a whole column: mean, sum, min, max, std, median, count give one number; cumsum(A) is the running sum down the column; diff(A) is the change since the row above (the first row stays empty)."
+        }
         value={text}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {

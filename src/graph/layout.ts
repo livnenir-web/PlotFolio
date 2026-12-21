@@ -24,8 +24,8 @@ export interface TickLabel {
   value: number;
   r: number;
   text: string;
-  /** Labels next to an axis break are nudged away from the gap. */
   anchor?: "start" | "middle" | "end";
+  /** Two labels that meet across an axis break are moved apart by this much along the axis (`partLabelsAtBreaks`). */
   shift?: number;
   /** How far this one label was moved by hand (`axis.labelNudges`), canvas mm. */
   dx?: number;
@@ -374,20 +374,30 @@ function tickLabelTexts(scale: AxisScale, axis: Axis): TickLabel[] {
       return { value: v, r: scale.map(v), text: pre || suf ? `${pre}${core}${suf}` : core };
     })
     .filter((t): t is TickLabel => t.r !== null);
+  return labels;
+}
+
+/**
+ * Labels sit at their ticks, also beside an axis break. Only where both edges of a gap carry a tick and the two
+ * labels would print over each other are they moved apart, each by half of what is missing and no further.
+ */
+function partLabelsAtBreaks(labels: TickLabel[], scale: AxisScale, axis: Axis, horizontal: boolean): void {
+  if (!scale.gaps.length || axis.labelRotation) return;
+  const style = axis.tickLabelStyle;
   for (const [g0, g1] of scale.gaps) {
     const lo = Math.min(g0, g1);
     const hi = Math.max(g0, g1);
-    for (const t of labels) {
-      if (Math.abs(t.r - lo) < 1e-6) {
-        t.anchor = "end";
-        t.shift = -0.4;
-      } else if (Math.abs(t.r - hi) < 1e-6) {
-        t.anchor = "start";
-        t.shift = 0.4;
-      }
-    }
+    const a = labels.find((t) => Math.abs(t.r - lo) < 1e-6);
+    const b = labels.find((t) => Math.abs(t.r - hi) < 1e-6);
+    if (!a || !b) continue;
+    const needed = horizontal ? (measureMarkupMm(a.text, style).width + measureMarkupMm(b.text, style).width) / 2 + 0.4 : lineHeightMm(style);
+    const missing = needed - (hi - lo);
+    if (missing <= 0) continue;
+    // `shift` counts double on an upright axis (see `AxisG` and `tickLabelBox`)
+    const each = horizontal ? missing / 2 : missing / 4;
+    a.shift = -each;
+    b.shift = each;
   }
-  return labels;
 }
 
 /**
@@ -412,6 +422,7 @@ export function axisGeom(which: "x" | "y" | "y2", layer: Layer, scale: AxisScale
   const tickIn = axis.tickDir === "in" ? axis.majorTickMm : 0;
   const minorLen = axis.tickDir === "none" ? 0 : axis.minorTickMm;
   const labels = axisTickLabels(scale, axis);
+  partLabelsAtBreaks(labels, scale, axis, which === "x");
   const labelGap = axis.labelGapMm ?? 0.8;
   const lh = lineHeightMm(axis.tickLabelStyle);
   // Every tick has its label, also where labels run into each other: what to do about that (fewer ticks, every

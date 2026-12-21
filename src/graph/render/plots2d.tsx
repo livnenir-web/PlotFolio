@@ -604,24 +604,48 @@ export function BoxG({ ll, plot }: { ll: LayerLayout; plot: Plot }) {
   );
 }
 
+/** id of the gradient of a layer's color scale (one color scale per layer; layer ids are unique in a figure) */
+export function colorScaleGradientId(layerId: string, plotId: string): string {
+  return `color-scale-${layerId}-${plotId}`.replace(/[^0-9a-zA-Z_-]/g, "");
+}
+const stopOffset = (t: number) => String(Number(t.toFixed(6)));
+
 export const ColorScaleG = memo(function ColorScaleG({ ll, graphId, selected, interactive, pd }: { ll: LayerLayout; graphId: string; selected: boolean; interactive: boolean; pd: (s: Selection) => object }) {
   const cs = ll.colorScale;
   const opt = ll.layer.colorScale;
   if (!cs || !opt) return null;
   const s: Selection = { kind: "colorScale", graphId, layerId: ll.layer.id };
+  // One rect filled with a gradient of hard steps: the same N bands as ever (64 for a continuous map, one per level
+  // for a banded one), but a single object, so no hairlines show between bands in PNG exports and SVG viewers.
   const N = cs.mapper.discrete || 64;
-  const swatches: React.ReactNode[] = [];
+  const gradId = colorScaleGradientId(ll.layer.id, cs.plotId);
+  const stops: React.ReactNode[] = [];
+  let prev: string | null = null;
   for (let i = 0; i < N; i++) {
     const t0 = i / N;
     const t1 = (i + 1) / N;
     const val = cs.mapper.log ? Math.pow(10, Math.log10(cs.mapper.min) + (Math.log10(cs.mapper.max) - Math.log10(cs.mapper.min)) * ((t0 + t1) / 2)) : cs.mapper.min + (cs.mapper.max - cs.mapper.min) * ((t0 + t1) / 2);
-    swatches.push(<rect key={i} x={0} y={fmtMm(cs.h * (1 - t1))} width={fmtMm(cs.w)} height={fmtMm(cs.h / N + 0.02)} fill={cs.mapper(val)} />);
+    const color = cs.mapper(val);
+    // two stops at one place make the step; neighbors of one color need none
+    if (color !== prev) {
+      if (prev !== null) stops.push(<stop key={`e${i}`} offset={stopOffset(t0)} stopColor={prev} />);
+      stops.push(<stop key={`s${i}`} offset={stopOffset(t0)} stopColor={color} />);
+      prev = color;
+    }
+    if (i === N - 1) stops.push(<stop key="end" offset="1" stopColor={color} />);
   }
   const lw = ptToMm(ll.layer.axes.x.lineWidthPt);
   const labelW = cs.ticks.reduce((m, t) => Math.max(m, t.text.length), 0) * ptToMm(opt.style.sizePt) * 0.6;
   return (
     <g className="color-scale" transform={`translate(${fmtMm(cs.x)} ${fmtMm(cs.y)})`} style={interactive ? { cursor: "move" } : undefined} {...pd(s)}>
-      <g className="swatches" stroke="none">{swatches}</g>
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="1" x2="0" y2="0">
+          {stops}
+        </linearGradient>
+      </defs>
+      <g className="swatches" stroke="none">
+        <rect x={0} y={0} width={fmtMm(cs.w)} height={fmtMm(cs.h)} fill={`url(#${gradId})`} />
+      </g>
       <rect x={0} y={0} width={fmtMm(cs.w)} height={fmtMm(cs.h)} fill="none" stroke="#000000" strokeWidth={lw} />
       <g className="ticks" stroke="#000000" strokeWidth={lw}>
         {cs.ticks.map((t) => (

@@ -33,6 +33,7 @@ export function renewPlotIds(layer: Layer, newId: () => string): Map<string, str
   }
   for (const p of layer.plots) if (p.fit) p.fit.sourcePlotId = ids.get(p.fit.sourcePlotId) ?? p.fit.sourcePlotId;
   for (const sh of layer.shapes ?? []) if (sh.between) sh.between = [ids.get(sh.between[0]) ?? sh.between[0], ids.get(sh.between[1]) ?? sh.between[1]];
+  for (const t of layer.texts) if (t.fitId) t.fitId = ids.get(t.fitId) ?? t.fitId; // a fit's results label follows its fit curve
   return ids;
 }
 
@@ -303,4 +304,18 @@ export function resetAxisPart(axis: Axis, part: "title" | "labels"): void {
     axis.labelOffsetMm = undefined;
     axis.labelNudges = undefined;
   }
+}
+
+const HISTOGRAM_TITLES = ["Count", "Density", "Probability", "Fraction", "Cumulative fraction", "Cumulative count"];
+
+/**
+ * Keeps the automatic title of a histogram's value axis in step with what the bars show (counts, density,
+ * probability, a cumulative curve). A title the user typed is left alone.
+ */
+export function syncHistogramTitle(layer: Layer, plot: Plot): void {
+  const h = plot.histogram;
+  if (!h || plot.type !== "histogram") return;
+  const axis = plot.yAxis === "y2" && layer.axes.y2 ? layer.axes.y2 : layer.axes.y;
+  if (!HISTOGRAM_TITLES.includes(axis.title)) return;
+  axis.title = h.display === "cdf" ? (h.normalization === "count" ? "Cumulative count" : "Cumulative fraction") : h.normalization === "density" ? "Density" : h.normalization === "probability" ? "Probability" : "Count";
 }

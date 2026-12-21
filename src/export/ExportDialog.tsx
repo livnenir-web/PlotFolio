@@ -5,6 +5,7 @@ import { useDialogs } from "../app/dialogs";
 import { useStore } from "../model/store";
 import { exportGraphAs, maxRasterDpi, rasterFits, rasterSize } from "./exportGraph";
 import { layoutGraph, pageContent } from "../graph/layout";
+import { MAX_EXPORT_DPI, MIN_EXPORT_DPI } from "../model/defaults";
 
 export function ExportDialog({ graphId }: { graphId: string }) {
   const close = () => useDialogs.getState().setExportDialog(null);
@@ -12,7 +13,9 @@ export function ExportDialog({ graphId }: { graphId: string }) {
   const graph = project.graphs.find((g) => g.id === graphId);
   const d = project.defaults;
   const [format, setFormat] = useState<"png" | "jpeg" | "svg">(d.exportFormat);
-  const [dpi, setDpi] = useState(d.exportDpi);
+  // the field keeps to the limits and to whole numbers (a typed 0, −300 or 5000 becomes the nearest limit);
+  // a resolution remembered by an older version may lie outside them or be a fraction
+  const [dpi, setDpi] = useState(() => Math.min(MAX_EXPORT_DPI, Math.max(MIN_EXPORT_DPI, Math.round(d.exportDpi) || 300)));
   const [quality, setQuality] = useState(d.jpegQuality);
   const [transparent, setTransparent] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -84,7 +87,7 @@ export function ExportDialog({ graphId }: { graphId: string }) {
       </Row>
       {format !== "svg" && (
         <Row label="Resolution">
-          <NumberField value={dpi} step={50} min={36} max={2400} onCommit={setDpi} style={{ width: 70 }} />
+          <NumberField value={dpi} step={50} min={MIN_EXPORT_DPI} max={MAX_EXPORT_DPI} onCommit={(v) => setDpi(Math.round(v))} style={{ width: 70 }} />
           <span className="hint">dpi</span>
           {[150, 300, 600].map((v) => (
             <button key={v} className="btn small" onClick={() => setDpi(v)}>

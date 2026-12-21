@@ -3,7 +3,7 @@
 
 import type { Axis, AxisBreak, AxisScale } from "../../model/types";
 import { uid } from "../../model/defaults";
-import { Group, NumberField, Row, SelectField } from "../../ui/Fields";
+import { Group, NumberField, Row, SelectField, useOpenSection } from "../../ui/Fields";
 import { Icon } from "../../ui/Icon";
 import { isLogScale } from "../ticks";
 
@@ -35,7 +35,10 @@ export function BreaksEditor({ axis, eff, upd }: { axis: Axis; eff: { from: numb
       a.to = eff.to;
     }
   };
-  const addBreak = () =>
+  const openSection = useOpenSection();
+  const addBreak = () => {
+    // the new break shows in this section: unfold it, so there is something to see and edit
+    openSection("Axis breaks");
     upd((a) => {
       fixLimits(a);
       const lo = Math.min(a.from, a.to);
@@ -47,6 +50,7 @@ export function BreaksEditor({ axis, eff, upd }: { axis: Axis; eff: { from: numb
       const w = (hi - s0) * 0.1;
       a.breaks.push({ id: uid(), from: mid - w, to: mid + w, gapMm: 2, position: null, after: {} });
     });
+  };
 
   const outerFrom = axis.auto ? eff.from : axis.from;
   const outerTo = axis.auto ? eff.to : axis.to;

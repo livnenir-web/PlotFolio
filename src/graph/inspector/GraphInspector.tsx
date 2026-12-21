@@ -1,5 +1,5 @@
 import { oneUndoStep, useStore } from "../../model/store";
-import { defaultColormap, newAxis } from "../../model/defaults";
+import { MAX_CANVAS_MM, columnLetter, defaultColormap, newAxis } from "../../model/defaults";
 import type { Axis, BandConnect, DataLabels, Graph, Layer, LineConnect, LineStyle, MarkerShape, NumberFormat, Plot, Selection, TextItem } from "../../model/types";
 import { CheckField, ColorField, FontFields, Group, InTab, InspectorPanel, NumberField, OpacityField, PanelTabs, RangeInput, Row, Segmented, SelectField, TextField } from "../../ui/Fields";
 import { Icon } from "../../ui/Icon";
@@ -9,6 +9,7 @@ import { useMemo, useRef, useState } from "react";
 import { SYMBOL_LIST, markupToPlain } from "../textMarkup";
 import { defaultHistogramOptions } from "../data";
 import { shapeSmoothing } from "../paths";
+import { StoredFitLabelFields } from "../../fit/FitLabelFields";
 import { useDialogs } from "../../app/dialogs";
 import { validateFunction } from "../functionPlot";
 import { isLogScale } from "../ticks";
@@ -43,7 +44,7 @@ import { groupMembers, groupOf } from "../../model/plotGroups";
 import { PlotGroupSection, PlotList } from "./PlotGroups";
 import { keyHint } from "../../app/shortcuts";
 import { ALT_KEY, formatKeys, MOD_KEY } from "../../app/menuModel";
-import { axisPartMoved, placeAxisPart, resetAxisPart, setLayerShown, setPlotShown, soloLayer, applyPalette, applyPlotStyle, applyStyleToPlots, copyPlotStyle, forEachTextStyle, hasLegendOrder, legendOrder, moveLegendEntry, pastedPlotStyle, placeLegendEntry, plotStyleOf, resetLegendOrder, textStylesOf } from "../../model/figure";
+import { syncHistogramTitle, axisPartMoved, placeAxisPart, resetAxisPart, setLayerShown, setPlotShown, soloLayer, applyPalette, applyPlotStyle, applyStyleToPlots, copyPlotStyle, forEachTextStyle, hasLegendOrder, legendOrder, moveLegendEntry, pastedPlotStyle, placeLegendEntry, plotStyleOf, resetLegendOrder, textStylesOf } from "../../model/figure";
 import { FONT_FAMILIES } from "../../ui/Fields";
 import { loadImageSize, pickImageFile } from "../../io/images";
 import { AnimationGroup } from "./AnimationFields";
@@ -151,10 +152,10 @@ function CanvasInspector({ graph }: { graph: Graph }) {
           <TextField value={graph.name} onCommit={(v) => v.trim() && st.getState().renameGraph(graph.id, v.trim())} />
         </Row>
         <Row label="Width (mm)">
-          <NumberField value={graph.canvas.widthMm} min={10} step={1} onCommit={(v) => update((g) => void (g.canvas.widthMm = v))} />
+          <NumberField value={graph.canvas.widthMm} min={10} max={MAX_CANVAS_MM} step={1} onCommit={(v) => update((g) => void (g.canvas.widthMm = v))} />
         </Row>
         <Row label="Height (mm)">
-          <NumberField value={layout.heightMm} min={10} step={1} disabled={graph.canvas.autoHeight} onCommit={(v) => update((g) => void (g.canvas.heightMm = v))} />
+          <NumberField value={layout.heightMm} min={10} max={MAX_CANVAS_MM} step={1} disabled={graph.canvas.autoHeight} onCommit={(v) => update((g) => void (g.canvas.heightMm = v))} />
         </Row>
         <Row label="">
           <CheckField label="Auto height (fit content)" checked={graph.canvas.autoHeight} onChange={(v) => update((g) => void (g.canvas.autoHeight = v))} />
@@ -367,8 +368,8 @@ function LayerInspector({ graph, layer }: { graph: Graph; layer: Layer }) {
       </Group>
       <Group title="Figure size (data area, mm)" tab="layout" info="Drag the layer on the canvas to move it, or drag a corner to resize. Shift keeps it square.">
         <Row label="Width × height">
-          <NumberField value={f.wMm} min={5} step={1} onCommit={(v) => upd((l) => void (l.frame.wMm = v))} />
-          <NumberField value={f.hMm} min={5} step={1} onCommit={(v) => upd((l) => void (l.frame.hMm = v))} />
+          <NumberField value={f.wMm} min={5} max={MAX_CANVAS_MM} step={1} onCommit={(v) => upd((l) => void (l.frame.wMm = v))} />
+          <NumberField value={f.hMm} min={5} max={MAX_CANVAS_MM} step={1} onCommit={(v) => upd((l) => void (l.frame.hMm = v))} />
         </Row>
         <Row label="Position">
           <NumberField value={f.xMm} step={1} onCommit={(v) => upd((l) => void (l.frame.xMm = v))} />
@@ -1035,7 +1036,7 @@ function PlotInspector({ graph, layer, plot }: { graph: Graph; layer: Layer; plo
         {(!(isFunc || is3dScatter) || plot.showLine || (is3dScatter && plot.joinPoints)) && (
         <>
         <Row label="Width (pt)">
-          <NumberField value={plot.line.widthPt} step={0.25} min={0} onCommit={(v) => upd((p) => void (p.line.widthPt = v))} style={{ width: 60 }} />
+          <NumberField value={plot.line.widthPt} step={0.25} min={0.1} max={50} onCommit={(v) => upd((p) => void (p.line.widthPt = v))} style={{ width: 60 }} />
           {/* a box-type plot draws its lines solid and opaque: only the width applies */}
           {!isBox && (
           <SelectField<LineStyle>
@@ -1208,10 +1209,29 @@ function PlotInspector({ graph, layer, plot }: { graph: Graph; layer: Layer; plo
       <InTab tab="data">{plot.colorBy && <ColormapFields plot={plot} upd={upd} />}</InTab>
       {(xyLike || isBar) && (
         <Group title="Error bars" info="A band spans y − error … y + error (Y errors only; X errors are still drawn as bars).">
+          {sheet && (
+            <Row label="Column" title="The column that holds the errors of this plot (SD, SEM …), drawn above and below each point.">
+              <SelectField
+                value={plot.source.yErrColId ?? ""}
+                options={[{ value: "", label: "None" }, ...sheet.columns.filter((c) => c.id !== plot.source.yColId).map((c) => ({ value: c.id, label: c.longName || columnLetter(sheet.columns.indexOf(c)) }))]}
+                onChange={(v) =>
+                  upd((p) => {
+                    if (p.type === "fitCurve" || p.type === "function" || isMatrixType(p.type)) return;
+                    p.source.yErrColId = v || null;
+                    if (v) p.errorBars.show = true;
+                  })
+                }
+              />
+            </Row>
+          )}
+          {!plot.source.yErrColId && !plot.source.xErrColId ? (
+            <div className="note">No error column yet: choose the column that holds the errors.</div>
+          ) : (
           <Row label="">
             <CheckField label="Show errors" checked={plot.errorBars.show} onChange={(v) => upd((p) => void (p.errorBars.show = v))} />
           </Row>
-          {plot.errorBars.show && (
+          )}
+          {plot.errorBars.show && (plot.source.yErrColId || plot.source.xErrColId) && (
           <>
           {!isBar && (
             <Row label="Style">
@@ -1357,9 +1377,15 @@ function HistogramFields({ graph, layer, plot, upd }: { graph: Graph; layer: Lay
   // the range the bins cover now, shown while the range is automatic
   const shown = useMemo(() => (h.rangeAuto ? binRangeOf(graph.id, plot.id) : null), [h.rangeAuto, sheets, layer, graph.id, plot.id]);
   const u = (fn: (o: NonNullable<Plot["histogram"]>) => void) =>
-    upd((p) => {
-      if (!p.histogram) p.histogram = defaultHistogramOptions();
-      fn(p.histogram);
+    oneUndoStep(() => {
+      upd((p) => {
+        if (!p.histogram) p.histogram = defaultHistogramOptions();
+        fn(p.histogram);
+      });
+      // "Count" on the axis follows what the bars now show, unless the user gave the axis a title of their own
+      useStore.getState().updateGraph(graph.id, (g) => {
+        for (const l of g.layers) for (const p of l.plots) if (p.type === "histogram") syncHistogramTitle(l, p);
+      });
     });
   const showAs = (
     <Row label="Show as" title="Bars count the values in each bin. Cumulative draws the fraction of values up to each x as a step curve (the CDF).">
@@ -1456,32 +1482,43 @@ function FitSummary({ plot, graph, layer, updFits }: { plot: Plot; graph: Graph;
           <span key={n} style={{ display: "contents" }}>
             <span style={{ color: "var(--text-2)" }}>{n}</span>
             <span>
-              {f(fit.params[i])} ± {f(fit.errors[i])}
+              {f(fit.params[i])} ± {fit.stats?.undetermined?.includes(i) ? "not determined" : f(fit.errors[i])}
             </span>
           </span>
         ))}
         {fit.stats && (
           <>
-            <span style={{ color: "var(--text-2)" }}>R²</span>
+            <span style={{ color: "var(--text-2)" }}>R²{fit.scale === "log" ? " (log y)" : ""}</span>
             <span>{f(fit.stats.rSquared)}</span>
             <span style={{ color: "var(--text-2)" }}>Red. χ²</span>
             <span>{f(fit.stats.reducedChiSquared)}</span>
           </>
         )}
       </div>
+      {fit.scale === "log" && (
+        <div className="note" title="This fit made the differences of log y small, so every decade of the data counts alike. R² and χ² refer to log y. Change it under Refit… ▸ Fit on.">
+          Fitted on the log scale
+        </div>
+      )}
+      {fit.stats?.note && (
+        <div className="note" style={{ color: "var(--danger)" }}>
+          {fit.stats.note}
+        </div>
+      )}
       <Row label="">
         <CheckField label="95% confidence band" checked={fit.showBand} onChange={(v) => updFits((f) => void (f.showBand = v))} />
       </Row>
       <Row label="">
         <CheckField label="95% prediction band" checked={!!fit.showPredBand} onChange={(v) => updFits((f) => void (f.showPredBand = v))} />
       </Row>
+      <StoredFitLabelFields graphId={graph.id} layer={layer} plot={plot} />
       <Row label="">
         <button
           className="btn small"
           title="Copy the parameters and statistics as a tab-separated table"
           onClick={() => {
             const rows: string[] = [`Fit of ${layer.plots.find((p) => p.id === fit.sourcePlotId)?.name ?? "data"}: y = ${fit.expression}`, "Parameter\tValue\tStd. error"];
-            fit.paramNames.forEach((n, i) => rows.push(`${n}\t${f(fit.params[i])}\t${f(fit.errors[i])}`));
+            fit.paramNames.forEach((n, i) => rows.push(`${n}\t${f(fit.params[i])}\t${fit.stats?.undetermined?.includes(i) ? "not determined" : f(fit.errors[i])}`));
             if (fit.stats) rows.push(`R²\t${f(fit.stats.rSquared)}`, `Adj. R²\t${f(fit.stats.adjRSquared)}`, `χ²\t${f(fit.stats.chiSquared)}`, `Reduced χ²\t${f(fit.stats.reducedChiSquared)}`, `N\t${fit.stats.n}`, `DOF\t${fit.stats.dof}`);
             void navigator.clipboard.writeText(rows.join("\n")).then(() => useDialogs.getState().showToast("Fit results copied"));
           }}

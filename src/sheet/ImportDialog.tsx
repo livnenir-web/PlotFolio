@@ -3,7 +3,7 @@ import { Dialog } from "../ui/Dialog";
 import { CheckField, NumberField, Row, SelectField, TextField } from "../ui/Fields";
 import { useDialogs, type ImportSource } from "../app/dialogs";
 import { useStore } from "../model/store";
-import { guessOptions, parseDelimited, tableToSheet, type TextImportOptions, defaultTextImportOptions, guessLayout, toCell } from "../io/importText";
+import { guessOptions, parseDelimited, tableToSheet, type TextImportOptions, defaultTextImportOptions, guessLayout, isMatrixHeader, toCell } from "../io/importText";
 import { formatCell } from "./SheetView";
 
 export function ImportDialog({ source }: { source: ImportSource }) {
@@ -25,6 +25,7 @@ export function ImportDialog({ source }: { source: ImportSource }) {
   }, [rows, source.workbook]);
 
   const nCols = rows.reduce((m, r) => Math.max(m, r.length), 0);
+  const matrixHeader = opts.headerRow > 0 && opts.unitsRow === 0 && isMatrixHeader(rows, opts.headerRow);
   const preview = rows.slice(0, 30);
 
   const doImport = () => {
@@ -95,6 +96,12 @@ export function ImportDialog({ source }: { source: ImportSource }) {
       </div>
       <div className="note" style={{ marginTop: 8 }} title="The first column becomes X, the rest Y; change that later from the menu of a column header.">
         {rows.length} rows × {nCols} columns
+        {matrixHeader && (
+          <span title="The corner cell is empty, the rest of this row are rising or falling numbers and the first column holds numbers too: the file looks like a matrix with its X values in this row and its Y values in the first column. The X values become the column names, and a heatmap, contour plot or 3D surface reads X from them. If the row is data after all, set Header row to 0 and First data row to this row.">
+            {" "}
+            · Row {opts.headerRow} holds the X values of a matrix
+          </span>
+        )}
       </div>
       <div style={{ maxHeight: 300, overflow: "auto", border: "1px solid var(--border)", borderRadius: 3, marginTop: 6 }}>
         <table className="preview-table">

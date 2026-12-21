@@ -3,7 +3,7 @@ import { ColorInput, FontFields, Group, NumberField, RangeInput, Row, Segmented,
 import { PALETTES, paletteIdOf } from "../model/palettes";
 import { useDialogs } from "./dialogs";
 import { useStore } from "../model/store";
-import { defaultGraphDefaults } from "../model/defaults";
+import { MAX_CANVAS_MM, MAX_EXPORT_DPI, MIN_EXPORT_DPI, defaultGraphDefaults } from "../model/defaults";
 import { ACCENTS, useAppearance, type AppearanceMode } from "./appearance";
 import type { GraphDefaults } from "../model/types";
 
@@ -41,12 +41,12 @@ export function SettingsDialog() {
         <div>
           <Group title="Figure">
             <Row label="Canvas width">
-              <NumberField value={d.canvasWidthMm} min={10} onCommit={(v) => upd((x) => void (x.canvasWidthMm = v))} style={{ width: 70 }} />
+              <NumberField value={d.canvasWidthMm} min={10} max={MAX_CANVAS_MM} onCommit={(v) => upd((x) => void (x.canvasWidthMm = v))} style={{ width: 70 }} />
               <span className="hint">mm</span>
             </Row>
             <Row label="Figure size" title="Width and height of the data area of a new layer, in mm (ticks and labels sit outside it)">
-              <NumberField value={d.frame.wMm} min={5} onCommit={(v) => upd((x) => void (x.frame.wMm = v))} />
-              <NumberField value={d.frame.hMm} min={5} onCommit={(v) => upd((x) => void (x.frame.hMm = v))} />
+              <NumberField value={d.frame.wMm} min={5} max={MAX_CANVAS_MM} onCommit={(v) => upd((x) => void (x.frame.wMm = v))} />
+              <NumberField value={d.frame.hMm} min={5} max={MAX_CANVAS_MM} onCommit={(v) => upd((x) => void (x.frame.hMm = v))} />
             </Row>
             <Row label="Position" title="Left and top of the data area on the canvas, in mm">
               <NumberField value={d.frame.xMm} onCommit={(v) => upd((x) => void (x.frame.xMm = v))} />
@@ -73,7 +73,7 @@ export function SettingsDialog() {
               <NumberField value={d.markerSizePt} step={0.5} min={0.1} onCommit={(v) => upd((x) => void (x.markerSizePt = v))} style={{ width: 70 }} />
             </Row>
             <Row label="Line (pt)">
-              <NumberField value={d.lineWidthPt} step={0.25} min={0} onCommit={(v) => upd((x) => void (x.lineWidthPt = v))} style={{ width: 70 }} />
+              <NumberField value={d.lineWidthPt} step={0.25} min={0.1} max={50} onCommit={(v) => upd((x) => void (x.lineWidthPt = v))} style={{ width: 70 }} />
             </Row>
             <Row label="Palette" title={`Colors given to new plots, in this order${PALETTES.find((p) => p.id === paletteIdOf(d.colors))?.note ? ` (${PALETTES.find((p) => p.id === paletteIdOf(d.colors))!.note})` : ""}`}>
               <SelectField
@@ -107,7 +107,7 @@ export function SettingsDialog() {
               <Segmented value={d.exportFormat} options={[{ value: "png", label: "PNG" }, { value: "jpeg", label: "JPEG" }, { value: "svg", label: "SVG" }]} onChange={(v) => upd((x) => void (x.exportFormat = v))} />
             </Row>
             <Row label="DPI">
-              <NumberField value={d.exportDpi} step={50} min={36} onCommit={(v) => upd((x) => void (x.exportDpi = v))} style={{ width: 70 }} />
+              <NumberField value={d.exportDpi} step={50} min={MIN_EXPORT_DPI} max={MAX_EXPORT_DPI} onCommit={(v) => upd((x) => void (x.exportDpi = Math.round(v)))} style={{ width: 70 }} />
             </Row>
             <Row label="JPEG quality" title="Higher keeps more detail and makes larger files">
               <RangeInput min={0.5} max={1} step={0.01} value={d.jpegQuality} onChange={(v) => upd((x) => void (x.jpegQuality = v))} style={{ flex: 1, minWidth: 40 }} />

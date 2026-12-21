@@ -100,6 +100,26 @@ describe("layout and export sizes", () => {
     expect(deserializeProject(JSON.stringify(old)).graphs[0].layers[0].plots[0].showMarkers).toBe(false);
   });
 
+  it("keeps a log axis's single minor tick from version 3 on; older files get the classic 2…9 marks (B-0006)", () => {
+    const p = newProject("log");
+    const g = newGraph(p.defaults, "G");
+    Object.assign(g.layers[0].axes.y, { scale: "log", minorCount: 1 });
+    p.graphs.push(g);
+    const text = serializeProject(p, null);
+    expect(JSON.parse(text).version).toBe(3);
+    expect(deserializeProject(text).graphs[0].layers[0].axes.y.minorCount).toBe(1);
+    // save and open again, twice: still 1
+    expect(deserializeProject(serializeProject(deserializeProject(text), null)).graphs[0].layers[0].axes.y.minorCount).toBe(1);
+    for (const version of [undefined, 1, 2]) {
+      const old = JSON.parse(text);
+      old.version = version;
+      const back = deserializeProject(JSON.stringify(old));
+      expect(back.graphs[0].layers[0].axes.y.minorCount).toBe(8);
+      expect(back.graphs[0].layers[0].axes.x.minorCount).toBe(1); // linear axes are left alone
+      expect(back.version).toBe(3);
+    }
+  });
+
   it("rejects files that are not projects", () => {
     expect(() => deserializeProject('{"hello": 1}')).toThrow();
   });

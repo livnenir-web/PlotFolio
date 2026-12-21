@@ -4,7 +4,8 @@ import { endEdit, redo, resumeHistory, undo, useStore } from "../model/store";
 import type { Column, Plot } from "../model/types";
 import { fitCurve, weightablePoints } from "./engine";
 import { BUILTIN_FUNCTIONS } from "./functions";
-import { applyFit, fitWithRetries, installRefitWatcher, refitAll, type FitRequest } from "./runFit";
+import { applyFit, fitWithRetries, installRefitWatcher, refitAll, setFitLabel, unlinkFitLabel, type FitRequest } from "./runFit";
+import { DEFAULT_FIT_LABEL } from "./label";
 
 const byId = (id: string) => BUILTIN_FUNCTIONS.find((f) => f.id === id)!;
 const st = () => useStore.getState();
@@ -179,5 +180,112 @@ describe("fits in a project", () => {
     const p0 = st().project;
     refitAll();
     expect(st().project).toBe(p0);
+  });
+});
+
+describe("the results label beside the figure", () => {
+  const texts = () => layer().texts;
+  it("is made with a new fit in the same undo step, and stands right of the page", () => {
+    setup();
+    applyFit(req({ label: { ...DEFAULT_FIT_LABEL } }));
+    expect(texts()).toHaveLength(1);
+    expect(texts()[0].fitId).toBe(fitPlot().id);
+    expect(texts()[0].xMm).toBeGreaterThan(st().project.graphs[0].canvas.widthMm);
+    expect(texts()[0].text.split("\n")[0]).toBe("y = 2.00 x + 1.00");
+    expect(history().pastStates).toHaveLength(1);
+    undo();
+    expect(layer().plots.some((p) => p.type === "fitCurve")).toBe(false);
+    expect(texts()).toHaveLength(0);
+  });
+
+  it("is off unless asked for, and switching it on or off is one undo step each", () => {
+    setup();
+    applyFit(req());
+    expect(texts()).toHaveLength(0);
+    const n = history().pastStates.length;
+    setFitLabel(gid, lid, fitPlot().id, { ...DEFAULT_FIT_LABEL, equation: false });
+    expect(texts()).toHaveLength(1);
+    expect(texts()[0].text.split("\n")[0]).toMatch(/^slope = 2\.00 ± /); // exact data: the error is rounding noise
+    expect(history().pastStates).toHaveLength(n + 1);
+    setFitLabel(gid, lid, fitPlot().id, null);
+    expect(texts()).toHaveLength(0);
+    expect(fitPlot().fit!.label).toBeUndefined();
+    expect(history().pastStates).toHaveLength(n + 2);
+  });
+
+  it("is rewritten by the refit after a data edit, without an undo step of its own", async () => {
+    setup();
+    installRefitWatcher();
+    applyFit(req({ label: { ...DEFAULT_FIT_LABEL } }));
+    await tick();
+    const n = history().pastStates.length;
+    st().setCell(sheetId, 1, 11, 40);
+    await tick();
+    expect(texts()[0].text.split("\n")[0]).not.toBe("y = 2.00 x + 1.00");
+    expect(texts()[0].text).toBe(texts()[0].fitText);
+    expect(history().pastStates).toHaveLength(n + 1);
+    undo();
+    await tick();
+    expect(texts()[0].text.split("\n")[0]).toBe("y = 2.00 x + 1.00");
+  });
+
+  it("unlinked or edited by hand it stays as plain text; a linked one goes with its fit", async () => {
+    setup();
+    installRefitWatcher();
+    applyFit(req({ label: { ...DEFAULT_FIT_LABEL } }));
+    unlinkFitLabel(gid, lid, fitPlot().id);
+    expect(texts()[0].fitId).toBeUndefined();
+    const kept = texts()[0].text;
+    st().setCell(sheetId, 1, 11, 40);
+    await tick();
+    expect(texts()[0].text).toBe(kept);
+    // a new linked label, then the fit is deleted
+    setFitLabel(gid, lid, fitPlot().id, { ...DEFAULT_FIT_LABEL });
+    expect(texts()).toHaveLength(2);
+    st().deletePlot(gid, lid, fitPlot().id);
+    expect(texts().map((t) => t.text)).toEqual([kept]);
+  });
+});
+
+describe("the scale of a fit in a project", () => {
+  it("is stored only for a log-scale fit, shown in the report, and kept by the refit", async () => {
+    setup();
+    installRefitWatcher();
+    const sh = st().project.sheets[0];
+    st().setCells(sheetId, Array.from({ length: 12 }, (_, i) => ({ col: 1, row: i, value: 3 * Math.pow(i + 1, -1.5) * (1 + 0.05 * Math.sin(i * 5)) })));
+    st().setCells(sheetId, Array.from({ length: 12 }, (_, i) => ({ col: 0, row: i, value: i + 1 })));
+    void sh;
+    applyFit(req({ functionId: "power", guess: [1, -1] }));
+    expect(fitPlot().fit!.scale).toBeUndefined();
+    const plain = [...fitPlot().fit!.params];
+    const names = (id: string) => st().project.sheets.find((s) => s.id === id)!.columns[0].values;
+    expect(names(fitPlot().fit!.reportSheetId!)).not.toContain("Fit on");
+    applyFit(req({ functionId: "power", guess: [1, -1], scale: "log", existingFitPlotId: fitPlot().id }));
+    expect(fitPlot().fit!.scale).toBe("log");
+    expect(fitPlot().fit!.params[1]).not.toBe(plain[1]);
+    expect(names(fitPlot().fit!.reportSheetId!)).toContain("Fit on");
+    expect(names(fitPlot().fit!.reportSheetId!)).toContain("R² (of log y)");
+    // the bands of a log-scale fit never reach zero
+    expect(Math.min(...fitPlot().fit!.predLower!)).toBeGreaterThan(0);
+    const logB = fitPlot().fit!.params[1];
+    await tick();
+    st().setCell(sheetId, 1, 0, 3.3);
+    await tick();
+    expect(fitPlot().fit!.scale).toBe("log");
+    expect(fitPlot().fit!.params[1]).not.toBe(logB);
+    expect(Math.abs(fitPlot().fit!.params[1] - logB)).toBeLessThan(0.1);
+  });
+
+  it("an undetermined fit keeps its note in the project and writes no made-up error", () => {
+    setup();
+    applyFit(req({ functionId: "custom", expression: "a*b*x + c", guess: [1, 1, 1], fixed: [false, false, false] }));
+    const fit = fitPlot().fit!;
+    expect(fit.stats!.undetermined).toEqual([0, 1]);
+    expect(fit.stats!.note).toMatch(/^a and b cannot be determined separately/);
+    expect(fit.errors.every((e) => Number.isFinite(e))).toBe(true); // survives JSON: no NaN in the file
+    const report = st().project.sheets.find((s) => s.id === fit.reportSheetId)!;
+    expect(report.columns[2].values.slice(0, 2)).toEqual(["not determined", "not determined"]);
+    expect(report.columns[0].values).toContain("Note");
+    expect(report.columns[1].values[report.columns[1].values.length - 1]).toBe("yes");
   });
 });

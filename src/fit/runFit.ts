@@ -1,9 +1,10 @@
-import { useStore } from "../model/store";
+import { useStore, oneUndoStep } from "../model/store";
 import { newColumn, newPlot, uid, uniqueName } from "../model/defaults";
-import type { Column, FitSpec, Layer, Plot, Project, Sheet } from "../model/types";
+import type { Column, FitLabelOptions, FitSpec, Layer, Plot, Project, Sheet } from "../model/types";
 import { getPlotData } from "../graph/data";
 import { BUILTIN_FUNCTIONS, compileCustom, extent, polynomialDef, type FitFunctionDef } from "./functions";
-import { curveXs, fitCurve, predictWithBand, weightablePoints, type FitResult } from "./engine";
+import { curveXs, fitCurve, logOf, positivePoints, predictWithBand, weightablePoints, type FitResult } from "./engine";
+import { syncFitLabel } from "./label";
 import { isLogScale } from "../graph/ticks";
 import { markupToPlain } from "../graph/textMarkup";
 
@@ -30,6 +31,10 @@ export interface FitRequest {
   weighted: boolean;
   showBand: boolean;
   showPredBand?: boolean;
+  /** "log": least squares on log y (missing or "linear": on y) */
+  scale?: "linear" | "log";
+  /** the results label beside the figure: its parts, null for none; missing keeps what the existing fit has */
+  label?: FitLabelOptions | null;
   /** existing fit-curve plot to replace (refit) */
   existingFitPlotId?: string;
 }
@@ -62,23 +67,27 @@ export function fitInput(project: Project, plot: Plot, rangeFrom: number | null,
  * Fit a function to (x, y[, σ]) with LM, retrying non-linear fits from variants of the automatic guess and keeping
  * the lowest χ². Fixed parameters are held at their value in `guess` in every attempt.
  */
-export function fitWithRetries(def: FitFunctionDef, data: { x: number[]; y: number[]; sigma?: number[] }, guessIn: number[], fixedIn: boolean[], weightedIn: boolean): FitOutcome {
+export function fitWithRetries(def: FitFunctionDef, data: { x: number[]; y: number[]; sigma?: number[] }, guessIn: number[], fixedIn: boolean[], weightedIn: boolean, scale: "linear" | "log" = "linear"): FitOutcome {
   const weighted = weightedIn && !!data.sigma;
+  const log = scale === "log";
   let used = data;
   let leftOut = 0;
+  let leftOutLog = 0;
   if (weighted) ({ data: used, leftOut } = weightablePoints(data));
+  if (log) ({ data: used, leftOut: leftOutLog } = positivePoints(used));
   if (used.x.length < def.params.length) {
-    const what = weighted && leftOut ? " with a Y error" : "";
+    const what = (weighted && leftOut ? " with a Y error" : "") + (log && leftOutLog ? " with y above zero" : "");
     throw new Error(`Need at least ${def.params.length} points${what} in the range (have ${used.x.length})`);
   }
   const fixed = def.params.map((_, i) => !!fixedIn[i]);
   const guess = def.params.map((_, i) => (Number.isFinite(guessIn[i]) ? guessIn[i] : 1));
   // a start for every free parameter; fixed ones keep the typed value
   const hold = (v: number[]) => def.params.map((_, i) => (fixed[i] ? guess[i] : Number.isFinite(v[i]) ? v[i] : 1));
-  const opts = { weighted, fixed };
+  const opts = { weighted, fixed, ...(log ? { scale: "log" as const } : {}) };
   let result = fitCurve(def, used, guess, opts);
   // Non-linear fits can stall from a poor start: retry from scaled variants of the automatic guess and keep the best χ².
-  if (!def.linear && fixed.some((f) => !f)) {
+  // (On the log scale every function is non-linear in its parameters.)
+  if ((!def.linear || log) && fixed.some((f) => !f)) {
     const auto = used.x.length >= 2 ? def.guess(used.x, used.y) : guess;
     const last = auto.length - 1;
     const variants: number[][] = [auto, auto.map((g, i) => (i === last ? g * 3 : g)), auto.map((g, i) => (i === last ? g / 3 : g)), auto.map((g, i) => (i === last ? g * 10 : g)), auto.map((g, i) => (i === last ? g / 10 : g))];
@@ -105,6 +114,7 @@ export function fitWithRetries(def: FitFunctionDef, data: { x: number[]; y: numb
     }
   }
   result.leftOut = leftOut;
+  if (leftOutLog) result.leftOutLog = leftOutLog;
   return { result, def, x: used.x, y: used.y };
 }
 
@@ -114,30 +124,47 @@ export function computeFit(project: Project, req: Omit<FitRequest, "graphId" | "
   if (!plot) throw new Error("Plot not found");
   const def = resolveFunction(req.functionId, req.expression);
   const data = fitInput(project, plot, req.rangeFrom, req.rangeTo);
-  return fitWithRetries(def, data, req.guess, req.fixed, req.weighted);
+  return fitWithRetries(def, data, req.guess, req.fixed, req.weighted, req.scale === "log" ? "log" : "linear");
 }
 
-function buildSpec(req: FitRequest, out: FitOutcome, logX: boolean): FitSpec {
+/**
+ * The fitted curve over the fitted range, with its bands, for drawing. On the log scale the bands are made in
+ * ln y and brought back, so they are symmetric on a log axis and never cross zero.
+ */
+export function fitCurvePoints(out: FitOutcome, rangeFrom: number | null, rangeTo: number | null, logX: boolean): { x: number[]; y: number[]; lower: number[]; upper: number[]; predLower: number[]; predUpper: number[] } {
   const { result, def, x, y } = out;
   const ex = extent(x);
-  const from = req.rangeFrom ?? ex.min;
-  const to = req.rangeTo ?? ex.max;
+  const from = rangeFrom ?? ex.min;
+  const to = rangeTo ?? ex.max;
   const xs = curveXs(from, to, 300, logX);
-  // residual variance in y units (unweighted), for the prediction band
+  const log = result.scale === "log";
+  // residual variance (unweighted) in the units the fit worked in, for the prediction band
   let ss = 0;
   for (let i = 0; i < x.length; i++) {
-    const r = y[i] - def.fn(x[i], result.params);
+    const m = def.fn(x[i], result.params);
+    const r = log ? Math.log(y[i]) - Math.log(m) : y[i] - m;
     if (Number.isFinite(r)) ss += r * r;
   }
   const residualVariance = result.dof > 0 ? ss / result.dof : 0;
-  const band = predictWithBand(def, result.params, result.cov, result.dof, xs, 0.95, residualVariance);
+  if (!log) {
+    const band = predictWithBand(def, result.params, result.cov, result.dof, xs, 0.95, residualVariance);
+    return { x: xs, y: band.y, lower: band.lower, upper: band.upper, predLower: band.predLower, predUpper: band.predUpper };
+  }
+  const band = predictWithBand(logOf(def), result.params, result.cov, result.dof, xs, 0.95, residualVariance);
+  return { x: xs, y: xs.map((v) => def.fn(v, result.params)), lower: band.lower.map(Math.exp), upper: band.upper.map(Math.exp), predLower: band.predLower.map(Math.exp), predUpper: band.predUpper.map(Math.exp) };
+}
+
+function buildSpec(req: FitRequest, out: FitOutcome, logX: boolean): FitSpec {
+  const { result, def } = out;
+  const curve = fitCurvePoints(out, req.rangeFrom, req.rangeTo, logX);
   const fixed = def.params.map((_, i) => !!req.fixed[i]);
   return {
     functionId: req.functionId,
     expression: def.expression,
     paramNames: def.params,
     params: result.params,
-    errors: result.errors,
+    // a parameter the data cannot determine has no error: 0 here, and listed in stats.undetermined
+    errors: result.errors.map((e) => (Number.isFinite(e) ? e : 0)),
     ...(fixed.some(Boolean) ? { fixed } : {}),
     rangeFrom: req.rangeFrom,
     rangeTo: req.rangeTo,
@@ -155,14 +182,25 @@ function buildSpec(req: FitRequest, out: FitOutcome, logX: boolean): FitSpec {
       reducedChiSquared: result.reducedChi2,
       covariance: result.cov,
       ...(result.leftOut ? { leftOut: result.leftOut } : {}),
+      ...(result.leftOutLog ? { leftOutLog: result.leftOutLog } : {}),
+      ...(result.undetermined?.length ? { undetermined: result.undetermined } : {}),
+      ...(result.warning ? { note: result.warning } : {}),
     },
-    curveX: xs,
-    curveY: band.y,
-    bandLower: band.lower,
-    bandUpper: band.upper,
-    predLower: band.predLower,
-    predUpper: band.predUpper,
+    curveX: curve.x,
+    curveY: curve.y,
+    bandLower: curve.lower,
+    bandUpper: curve.upper,
+    predLower: curve.predLower,
+    predUpper: curve.predUpper,
+    ...(result.scale === "log" ? { scale: "log" as const } : {}),
   };
+}
+
+/** What the "Fit on" row of a fit report says for a log-scale fit. */
+export function logScaleText(leftOutLog: number | undefined): string {
+  const base = "log scale (differences of log y)";
+  if (!leftOutLog) return base;
+  return `${base}; ${leftOutLog} ${leftOutLog === 1 ? "point" : "points"} with y ≤ 0 left out`;
 }
 
 /** What the Weighting row of a fit report says. */
@@ -183,7 +221,11 @@ function reportSheet(name: string, out: FitOutcome, req: FitRequest, sourcePlotN
   };
   const f6 = (v: number) => (Number.isFinite(v) ? Number(v.toPrecision(8)) : null);
   const fixedNames = def.params.map((p, i) => (req.fixed[i] ? `${p} (fixed)` : p));
-  const names = [...fixedNames, "", "Function", "Fitted plot", "Range", "Weighting", "N", "DOF", "R²", "Adj. R²", "χ²", "Reduced χ²", "Converged"];
+  // rows that only some fits have (a log-scale fit, a note about undetermined parameters) are added for those
+  // fits alone, so the report of every other fit keeps the rows it always had
+  const log = result.scale === "log";
+  const of = log ? " (of log y)" : "";
+  const names = [...fixedNames, "", "Function", "Fitted plot", "Range", "Weighting", ...(log ? ["Fit on"] : []), "N", "DOF", `R²${of}`, `Adj. R²${of}`, `χ²${of}`, `Reduced χ²${of}`, ...(result.warning ? ["Note"] : []), "Converged"];
   const values: Column["values"] = [
     ...result.params.map(f6),
     null,
@@ -191,15 +233,18 @@ function reportSheet(name: string, out: FitOutcome, req: FitRequest, sourcePlotN
     sourcePlotName,
     req.rangeFrom === null && req.rangeTo === null ? "all" : `${req.rangeFrom ?? "–"} … ${req.rangeTo ?? "–"}`,
     weightingText(req.weighted, result.leftOut),
+    ...(log ? [logScaleText(result.leftOutLog)] : []),
     result.n,
     result.dof,
     f6(result.rSquared),
     f6(result.adjRSquared),
     f6(result.chi2),
     f6(result.reducedChi2),
+    ...(result.warning ? [result.warning] : []),
     result.converged ? "yes" : "no",
   ];
-  const errors: Column["values"] = [...result.errors.map(f6), ...new Array(names.length - result.errors.length).fill(null)];
+  const lost = new Set(result.undetermined ?? []);
+  const errors: Column["values"] = [...result.errors.map((e, i) => (lost.has(i) ? "not determined" : f6(e))), ...new Array(names.length - result.errors.length).fill(null)];
   const columns = [
     col("Parameter", "label", names),
     col("Value", "none", values),
@@ -207,7 +252,7 @@ function reportSheet(name: string, out: FitOutcome, req: FitRequest, sourcePlotN
     col("x", "X", x.map(f6)),
     col("y", "Y", y.map(f6)),
     col("Fit", "Y", result.fitted.map(f6)),
-    col("Residual", "Y", result.residuals.map(f6)),
+    col(log ? "Residual (log y − log fit)" : "Residual", "Y", result.residuals.map(f6)),
   ];
   if (existing) {
     // keep column ids stable so residual plots stay linked
@@ -226,7 +271,8 @@ const sameFlags = (a: boolean[] | undefined, b: boolean[] | undefined, n: number
 /** Would writing `next` (and its report) change nothing that matters? Then a refit leaves the project alone. */
 function sameFit(prev: FitSpec, next: FitSpec, prevReport: Sheet | undefined, nextReport: Sheet | undefined): boolean {
   if (prev.functionId !== next.functionId || prev.expression !== next.expression || prev.sourcePlotId !== next.sourcePlotId) return false;
-  if (prev.rangeFrom !== next.rangeFrom || prev.rangeTo !== next.rangeTo || prev.weighted !== next.weighted) return false;
+  if (prev.rangeFrom !== next.rangeFrom || prev.rangeTo !== next.rangeTo || prev.weighted !== next.weighted || prev.scale !== next.scale) return false;
+  if ((prev.stats?.note ?? "") !== (next.stats?.note ?? "") || (prev.stats?.leftOutLog ?? 0) !== (next.stats?.leftOutLog ?? 0)) return false;
   if (prev.reportSheetId !== next.reportSheetId) return false;
   if (prev.params.length !== next.params.length || !prev.params.every((v, i) => near(v, next.params[i]))) return false;
   if (!sameFlags(prev.fixed, next.fixed, next.params.length)) return false;
@@ -276,6 +322,9 @@ export function applyFit(req: FitRequest, mode: "user" | "refit" = "user"): { pl
   // a refit updates the report sheet only while it exists; the fit panel's button makes a new one
   const report = mode === "refit" && !existingReport ? undefined : reportSheet(uniqueName(`Fit of ${plainSource}`, st.project.sheets.map((s) => s.name)), outcome, req, plainSource, existingReport);
   if (report) spec.reportSheetId = report.id;
+  // the results label: what the request says, else what the fit already has
+  const label = req.label === undefined ? existingFit?.fit?.label : (req.label ?? undefined);
+  if (label) spec.label = label;
   if (mode === "refit" && existingFit?.fit && sameFit(existingFit.fit, spec, existingReport, report)) return { plotId: existingFit.id, outcome };
 
   let plotId = existingFit?.id ?? "";
@@ -299,12 +348,24 @@ export function applyFit(req: FitRequest, mode: "user" | "refit" = "user"): { pl
         plotId = p.id;
         plots = [...l.plots, p];
       }
-      const layers = g.layers.map((x) => (x.id === l.id ? { ...l, plots } : x));
+      // the label beside the figure follows the fit in the same write (so never an undo step of its own)
+      const fitPlot = plots.find((p) => p.id === plotId);
+      const next: Layer = { ...l, plots };
+      if (fitPlot && (spec.label || l.texts.some((t) => t.fitId === plotId))) {
+        next.texts = l.texts.map((t) => ({ ...t }));
+        syncFitLabel(g, next, fitPlot, project.defaults.legend, mode === "user" && req.label !== undefined, uid);
+      }
+      const layers = g.layers.map((x) => (x.id === l.id ? next : x));
       const graphs = project.graphs.map((x) => (x.id === g.id ? { ...g, layers } : x));
       return { project: { ...project, sheets, graphs }, dirty: true };
     });
   if (mode === "refit") writeUnrecorded(write);
-  else write();
+  else
+    oneUndoStep(() => {
+      write();
+      // a new legend entry: the legend keeps clear of the data while the user has not placed it (same undo step)
+      if (!req.existingFitPlotId) useStore.getState().settleLegend(req.graphId, req.layerId);
+    });
   return { plotId, outcome };
 }
 
@@ -353,6 +414,7 @@ export function refitAll(changedSheetIds?: Set<string>, fitPlotIds?: Set<string>
                 rangeFrom: p.fit.rangeFrom,
                 rangeTo: p.fit.rangeTo,
                 weighted: p.fit.weighted,
+                scale: p.fit.scale,
                 showBand: p.fit.showBand,
                 showPredBand: p.fit.showPredBand,
                 existingFitPlotId: p.id,
@@ -430,5 +492,38 @@ export function plotResiduals(graphId: string, layerId: string, fitPlotId: strin
   useStore.getState().updateGraph(gid, (g) => {
     g.layers[0].axes.y.title = "Residual";
     g.layers[0].axes.x.title = layer!.axes.x.title;
+  });
+}
+
+/**
+ * Show, change or remove the results label of a fit curve (one undo step): `opts` null removes a linked label.
+ * Returns the id of the label's text item, if there is one afterwards.
+ */
+export function setFitLabel(graphId: string, layerId: string, fitPlotId: string, opts: FitLabelOptions | null): string | undefined {
+  let id: string | undefined;
+  const st = useStore.getState();
+  st.updateGraph(graphId, (g) => {
+    const l = g.layers.find((x) => x.id === layerId);
+    const p = l?.plots.find((x) => x.id === fitPlotId);
+    if (!l || !p?.fit) return;
+    if (opts) p.fit.label = opts;
+    else delete p.fit.label;
+    id = syncFitLabel(g, l, p, st.project.defaults.legend, true, uid);
+  });
+  return id;
+}
+
+/** Cut the link between a fit and its label: the text stays where it is, as plain text that is not rewritten. */
+export function unlinkFitLabel(graphId: string, layerId: string, fitPlotId: string): void {
+  useStore.getState().updateGraph(graphId, (g) => {
+    const l = g.layers.find((x) => x.id === layerId);
+    const p = l?.plots.find((x) => x.id === fitPlotId);
+    if (!l || !p?.fit) return;
+    for (const t of l.texts)
+      if (t.fitId === fitPlotId) {
+        delete t.fitId;
+        delete t.fitText;
+      }
+    delete p.fit.label;
   });
 }

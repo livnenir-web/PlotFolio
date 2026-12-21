@@ -1,4 +1,4 @@
-import { Matrix, inverse, pseudoInverse } from "ml-matrix";
+import { EigenvalueDecomposition, Matrix, inverse, pseudoInverse } from "ml-matrix";
 import type { FitFunctionDef } from "./functions";
 
 export interface FitData {
@@ -12,6 +12,12 @@ export interface FitOptions {
   weighted?: boolean;
   fixed?: boolean[];
   maxIterations?: number;
+  /**
+   * "log": least squares on log y (the differences of ln y and ln model are minimized, so every decade of the data
+   * counts alike). Points with y ≤ 0 are left out (`leftOutLog`), and the model must be positive at the data.
+   * Missing or "linear": plain least squares on y.
+   */
+  scale?: "linear" | "log";
 }
 
 export interface FitResult {
@@ -31,6 +37,17 @@ export interface FitResult {
   message?: string;
   /** Points left out of a weighted fit because their error is blank or zero (0 when unweighted). */
   leftOut: number;
+  /** Points left out of a log-scale fit because their y is zero or negative (missing when none). */
+  leftOutLog?: number;
+  /** "log" when the fit minimized differences of log y: χ², R² and `residuals` are then in ln y (`fitted` stays in y). */
+  scale?: "log";
+  /**
+   * Indices of free parameters the data cannot determine (JᵀWJ is singular): their `errors` are NaN, never a
+   * made-up number. Missing when every parameter is determined.
+   */
+  undetermined?: number[];
+  /** One plain line when parameters cannot be, or can hardly be, determined from the data. */
+  warning?: string;
 }
 
 const usableSigma = (s: number | undefined) => typeof s === "number" && s > 0 && Number.isFinite(s);
@@ -106,6 +123,105 @@ function safeInverse(A: Matrix): Matrix {
   return pseudoInverse(A);
 }
 
+interface Diagnosis {
+  undetermined: number[];
+  warning?: string;
+}
+
+/** "a", "a and b", "a, b and c" */
+export function nameList(names: string[]): string {
+  if (names.length <= 1) return names.join("");
+  return names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
+}
+
+/** Below this ratio of smallest to largest eigenvalue the (scaled) JᵀWJ counts as singular. */
+const SINGULAR = 1e-13;
+/** Parameters this strongly correlated, with errors this large, are called poorly determined. */
+const WEAK_CORRELATION = 0.999;
+const WEAK_RELATIVE_ERROR = 0.5;
+
+/**
+ * Can the data determine every free parameter? Looks at JᵀWJ with each parameter scaled to unit length (so units do
+ * not matter):
+ * - a parameter whose column is zero changes nothing in the curve at the data: not determined (`dead`);
+ * - a (numerically) zero eigenvalue means a combination of parameters can change without changing the curve:
+ *   the parameters in it cannot be determined separately (`tied`).
+ * Both get no error. `live` are the positions (among the free parameters) with a non-zero column, `d` their lengths.
+ */
+function singularity(JtJ: Matrix, freeIdx: number[]): { dead: number[]; tied: number[]; live: number[]; d: number[] } {
+  const d = freeIdx.map((_, a) => Math.sqrt(JtJ.get(a, a)));
+  const dead = freeIdx.filter((_, a) => !(d[a] > 0) || !Number.isFinite(d[a]));
+  const live = freeIdx.map((_, a) => a).filter((a) => d[a] > 0 && Number.isFinite(d[a]));
+  const tied = new Set<number>();
+  if (live.length > 1) {
+    const C = scaled(JtJ, live, d);
+    let ok = true;
+    for (let i = 0; i < live.length && ok; i++) for (let j = 0; j < live.length; j++) if (!Number.isFinite(C.get(i, j))) ok = false;
+    if (ok) {
+      const eig = new EigenvalueDecomposition(C, { assumeSymmetric: true });
+      const values = eig.realEigenvalues;
+      const vectors = eig.eigenvectorMatrix;
+      let top = 0;
+      for (const v of values) top = Math.max(top, v);
+      values.forEach((v, c) => {
+        if (v >= SINGULAR * top) return;
+        live.forEach((a, i) => {
+          if (Math.abs(vectors.get(i, c)) > 0.1) tied.add(freeIdx[a]);
+        });
+      });
+    }
+  }
+  return { dead, tied: [...tied].sort((a, b) => a - b), live, d };
+}
+
+/** JᵀWJ of the live parameters with unit diagonal. */
+function scaled(JtJ: Matrix, live: number[], d: number[]): Matrix {
+  const C = new Matrix(live.length, live.length);
+  live.forEach((a, i) => live.forEach((b, j) => C.set(i, j, JtJ.get(a, b) / (d[a] * d[b]))));
+  return C;
+}
+
+/**
+ * The line shown with a fit whose parameters are not, or hardly, determined. Besides the singular cases, two
+ * parameters that are almost perfectly correlated (|r| > 0.999) while each error is more than half its value are
+ * called poorly determined; their errors stand, since the matrix could be inverted. The rule is conservative:
+ * a large error alone (an offset that is zero within its error) is a normal result and is not remarked on.
+ */
+function diagnose(sing: { dead: number[]; tied: number[] }, freeIdx: number[], names: string[], p: number[], cov: number[][]): Diagnosis {
+  const { dead, tied } = sing;
+  const nf = freeIdx.length;
+  const undetermined = [...dead, ...tied].sort((a, b) => a - b);
+  const parts: string[] = [];
+  if (tied.length) {
+    const t = tied.map((k) => names[k]);
+    parts.push(`${nameList(t)} cannot be determined separately from these data; simplify the function or fix one of them.`);
+  }
+  if (dead.length) {
+    const t = dead.map((k) => names[k]);
+    parts.push(`${nameList(t)} ${t.length === 1 ? "has" : "have"} no effect on the curve at these data and cannot be determined; fix ${t.length === 1 ? "it" : "them"} or simplify the function.`);
+  }
+  if (!undetermined.length && nf > 1) {
+    const weakErr = (k: number) => Math.sqrt(Math.max(0, cov[k][k])) > WEAK_RELATIVE_ERROR * Math.abs(p[k]);
+    const weak = new Set<number>();
+    for (let a = 0; a < nf; a++)
+      for (let b = a + 1; b < nf; b++) {
+        const k = freeIdx[a];
+        const l = freeIdx[b];
+        const s = Math.sqrt(cov[k][k] * cov[l][l]);
+        if (!(s > 0)) continue;
+        if (Math.abs(cov[k][l] / s) > WEAK_CORRELATION && weakErr(k) && weakErr(l)) {
+          weak.add(k);
+          weak.add(l);
+        }
+      }
+    if (weak.size) {
+      const t = [...weak].sort((a, b) => a - b).map((k) => names[k]);
+      parts.push(`${nameList(t)} are poorly determined by these data: they can stand in for each other, and their errors are as large as their values. The data may not support this many parameters.`);
+    }
+  }
+  return { undetermined, ...(parts.length ? { warning: parts.join(" ") } : {}) };
+}
+
 function finish(def: FitFunctionDef, p: number[], data: FitData, w: number[], free: boolean[], iterations: number, converged: boolean, message?: string): FitResult {
   const n = data.x.length;
   const fitted = evalModel(def, p, data.x);
@@ -119,15 +235,28 @@ function finish(def: FitFunctionDef, p: number[], data: FitData, w: number[], fr
   const freeIdx = free.map((f, i) => (f ? i : -1)).filter((i) => i >= 0);
   const m = p.length;
   const cov: number[][] = Array.from({ length: m }, () => new Array(m).fill(0));
+  let diagnosis: Diagnosis = { undetermined: [] };
   if (freeIdx.length) {
     const J = jacobian(def, p, data.x, free);
     const Jf = new Matrix(n, freeIdx.length);
     for (let i = 0; i < n; i++) freeIdx.forEach((k, c) => Jf.set(i, c, J.get(i, k) * Math.sqrt(w[i])));
     const JtJ = Jf.transpose().mmul(Jf);
-    const covFree = safeInverse(JtJ).mul(reducedChi2);
-    freeIdx.forEach((k, a) => freeIdx.forEach((l, b) => (cov[k][l] = covFree.get(a, b))));
+    const sing = singularity(JtJ, freeIdx);
+    if (sing.dead.length || sing.tied.length) {
+      // singular: the pseudo-inverse of the scaled matrix gives the determined parameters their true errors
+      // (a plain inverse returns noise here); the undetermined ones get none
+      if (sing.live.length) {
+        const pinv = pseudoInverse(scaled(JtJ, sing.live, sing.d));
+        sing.live.forEach((a, i) => sing.live.forEach((b2, j) => (cov[freeIdx[a]][freeIdx[b2]] = (pinv.get(i, j) / (sing.d[a] * sing.d[b2])) * reducedChi2)));
+      }
+    } else {
+      const covFree = safeInverse(JtJ).mul(reducedChi2);
+      freeIdx.forEach((k, a) => freeIdx.forEach((l, b) => (cov[k][l] = covFree.get(a, b))));
+    }
+    diagnosis = diagnose(sing, freeIdx, def.params, p, cov);
   }
-  const errors = p.map((_, k) => (free[k] ? Math.sqrt(Math.max(0, cov[k][k])) : 0));
+  const lost = new Set(diagnosis.undetermined);
+  const errors = p.map((_, k) => (lost.has(k) ? NaN : free[k] ? Math.sqrt(Math.max(0, cov[k][k])) : 0));
 
   // R² with the fit's own weights (all 1 when unweighted): 1 − Σw·r² / Σw·(y − ȳ_w)²
   let sw = 0;
@@ -146,7 +275,25 @@ function finish(def: FitFunctionDef, p: number[], data: FitData, w: number[], fr
   const rSquared = ssTot > 0 ? 1 - ssRes / ssTot : 1;
   const adjRSquared = n - nFree - 1 > 0 ? 1 - ((1 - rSquared) * (n - 1)) / (n - nFree - 1) : rSquared;
 
-  return { params: p, errors, cov, chi2, reducedChi2, rSquared, adjRSquared, n, dof, residuals, fitted, iterations, converged, message, leftOut: 0 };
+  return {
+    params: p,
+    errors,
+    cov,
+    chi2,
+    reducedChi2,
+    rSquared,
+    adjRSquared,
+    n,
+    dof,
+    residuals,
+    fitted,
+    iterations,
+    converged,
+    message,
+    leftOut: 0,
+    ...(diagnosis.undetermined.length ? { undetermined: diagnosis.undetermined } : {}),
+    ...(diagnosis.warning ? { warning: diagnosis.warning } : {}),
+  };
 }
 
 /** Exact weighted least squares for models linear in the parameters. */
@@ -181,14 +328,55 @@ function fitLinear(def: FitFunctionDef, data: FitData, w: number[], free: boolea
 export function fitCurve(def: FitFunctionDef, data: FitData, guess: number[], opts: FitOptions = {}): FitResult {
   let leftOut = 0;
   if (opts.weighted && data.sigma) ({ data, leftOut } = weightablePoints(data));
+  if (opts.scale === "log") {
+    const pos = positivePoints(data);
+    const d = pos.data;
+    const logData: FitData = { x: d.x, y: d.y.map(Math.log), ...(d.sigma ? { sigma: d.sigma.map((s, i) => s / d.y[i]) } : {}) };
+    const r = fitCurveOn(logOf(def), logData, guess, opts);
+    r.fitted = r.fitted.map(Math.exp);
+    r.leftOut = leftOut;
+    r.scale = "log";
+    if (pos.leftOut) r.leftOutLog = pos.leftOut;
+    return r;
+  }
   const r = fitCurveOn(def, data, guess, opts);
   r.leftOut = leftOut;
   return r;
 }
 
+/** The points a log-scale fit can use: those with y > 0. Returns the data unchanged when nothing is left out. */
+export function positivePoints(data: FitData): { data: FitData; leftOut: number } {
+  let leftOut = 0;
+  for (let i = 0; i < data.x.length; i++) if (!(data.y[i] > 0)) leftOut++;
+  if (!leftOut) return { data, leftOut: 0 };
+  const x: number[] = [];
+  const y: number[] = [];
+  const sigma: number[] = [];
+  for (let i = 0; i < data.x.length; i++) {
+    if (!(data.y[i] > 0)) continue;
+    x.push(data.x[i]);
+    y.push(data.y[i]);
+    if (data.sigma) sigma.push(data.sigma[i]);
+  }
+  return { data: { x, y, ...(data.sigma ? { sigma } : {}) }, leftOut };
+}
+
+/** ln of a model, for a fit on the log scale: not a number where the model is zero or negative, so such steps are refused. */
+export function logOf(def: FitFunctionDef): FitFunctionDef {
+  return {
+    ...def,
+    linear: false,
+    basis: undefined,
+    fn: (x, p) => {
+      const v = def.fn(x, p);
+      return v > 0 ? Math.log(v) : NaN;
+    },
+  };
+}
+
 function fitCurveOn(def: FitFunctionDef, data: FitData, guess: number[], opts: FitOptions): FitResult {
   const n = data.x.length;
-  if (n < 2) throw new Error(opts.weighted && data.sigma ? "Need at least two data points with a Y error" : "Need at least two data points");
+  if (n < 2) throw new Error(opts.scale === "log" ? "Need at least two data points with y above zero for a fit on the log scale" : opts.weighted && data.sigma ? "Need at least two data points with a Y error" : "Need at least two data points");
   const free = def.params.map((_, i) => !(opts.fixed?.[i] ?? false));
   const w = weightsOf(data, opts.weighted);
   if (def.linear && def.basis) return fitLinear(def, data, w, free, guess);
@@ -201,7 +389,7 @@ function fitCurveOn(def: FitFunctionDef, data: FitData, guess: number[], opts: F
     p = p.map((g, i) => (free[i] ? 1 : g));
     f = evalModel(def, p, data.x);
     chi2 = chiSquared(data.y, f, w);
-    if (!Number.isFinite(chi2)) throw new Error("The function is not finite at the initial parameters");
+    if (!Number.isFinite(chi2)) throw new Error(opts.scale === "log" ? "On the log scale the function must be positive at every point: change the initial values, or fit on the linear scale" : "The function is not finite at the initial parameters");
   }
   let lambda = 1e-3;
   const maxIter = opts.maxIterations ?? 300;

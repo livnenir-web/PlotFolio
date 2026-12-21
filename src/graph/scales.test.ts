@@ -146,7 +146,20 @@ describe("positioned breaks and per-segment scales", () => {
   });
   it("picks a nice step for the segment after the break when none is given", () => {
     const axis = { ...newAxis(d, "x"), auto: false, from: 0, to: 100, majorStep: null, breaks: [{ id: "b", from: 20, to: 80, gapMm: 2 }] };
-    expect(buildScale(axis, [0, 42], null).major).toEqual([0, 5, 10, 15, 20, 80, 85, 90, 95, 100]);
+    // two segments of 20 mm: two intervals each
+    expect(buildScale(axis, [0, 42], null).major).toEqual([0, 10, 20, 80, 90, 100]);
+    // long segments keep the five intervals of an axis without breaks
+    expect(buildScale(axis, [0, 102], null).major).toEqual([0, 5, 10, 15, 20, 80, 85, 90, 95, 100]);
+  });
+  it("gives a short segment few ticks instead of crowded ones (B-0010)", () => {
+    const axis = { ...newAxis(d, "x"), auto: false, from: 0, to: 25, majorStep: null, breaks: [{ id: "b", from: 12, to: 20, gapMm: 2 }] };
+    const s = buildScale(axis, [0, 50], null);
+    expect(s.major).toEqual([0, 2, 4, 6, 8, 10, 12, 20, 22, 24]); // was 20, 21, 22, 23, 24, 25 on 14 mm
+    expect(s.segments.map((g) => g.step)).toEqual([2, 2]);
+    expect(buildScale(axis, [0, 30], null).major.filter((v) => v >= 20)).toEqual([20, 25]);
+    // a typed step is kept, however short the segment
+    const typed = { ...axis, breaks: [{ id: "b", from: 12, to: 20, gapMm: 2, after: { majorStep: 1 } }] };
+    expect(buildScale(typed, [0, 50], null).major.filter((v) => v >= 20)).toEqual([20, 21, 22, 23, 24, 25]);
   });
 });
 

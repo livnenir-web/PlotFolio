@@ -407,6 +407,23 @@ export interface FitSpec {
   predUpper?: number[];
   curveX?: number[];
   curveY?: number[];
+  /**
+   * "log": the fit minimized the differences of log y (every decade counts alike); R², χ² and the bands follow
+   * that scale. Missing: plain least squares on y, as every fit made before this field existed.
+   */
+  scale?: "log";
+  /** What the results label beside the figure shows (missing: no label). The label is the text with `fitId` = this plot. */
+  label?: FitLabelOptions;
+}
+
+/** The parts of a fit's results label (fit/label.ts). */
+export interface FitLabelOptions {
+  equation: boolean;
+  /** each parameter with its standard error */
+  values: boolean;
+  r2: boolean;
+  /** significant digits of the values */
+  digits: number;
 }
 
 export interface FitStats {
@@ -419,6 +436,12 @@ export interface FitStats {
   covariance: number[][];
   /** points of a weighted fit left out because their Y error is blank or zero */
   leftOut?: number;
+  /** points of a log-scale fit left out because their y is zero or negative */
+  leftOutLog?: number;
+  /** indices of parameters the data cannot determine: they have no standard error (`errors` holds 0 there) */
+  undetermined?: number[];
+  /** one plain line when parameters cannot be, or can hardly be, determined from the data */
+  note?: string;
 }
 
 /** How the edges of a shaded error band are joined between points. */
@@ -551,6 +574,12 @@ export interface Legend {
   /** inner margin in mm (default 1) */
   paddingMm?: number;
   /**
+   * Where the app put the legend when the layer's first plots were made. While the legend still stands exactly
+   * there, the app places it again when a plot is added (a longer name could push it onto the data); once the user
+   * has moved it, its position differs from this and the app leaves it alone.
+   */
+  auto?: { xMm: number; yMm: number };
+  /**
    * List every plot that is shown on the graph, whatever its own "in the legend" tick says: hiding a plot removes
    * its entry and showing it again brings the entry back.
    */
@@ -582,6 +611,12 @@ export interface TextItem {
   style: TextStyle;
   rotation: number;
   anchor: "start" | "middle" | "end";
+  /**
+   * Results label of a fit (fit/label.ts): the id of the fit curve's plot, and the text last written for it.
+   * While `text` equals `fitText` the label is rewritten when the fit re-runs; edited by hand it is plain text.
+   */
+  fitId?: string;
+  fitText?: string;
 }
 
 export interface LayerFrame {

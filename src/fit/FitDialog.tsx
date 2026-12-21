@@ -4,9 +4,13 @@ import { CheckField, NumberField, Row, SelectField, TextField } from "../ui/Fiel
 import { useDialogs } from "../app/dialogs";
 import { useStore } from "../model/store";
 import { BUILTIN_FUNCTIONS, extent, type FitFunctionDef } from "./functions";
-import { applyFit, computeFit, fitInput, plotResiduals, resolveFunction, type FitOutcome } from "./runFit";
+import { applyFit, computeFit, fitCurvePoints, fitInput, plotResiduals, resolveFunction, type FitOutcome } from "./runFit";
 import { getPlotData } from "../graph/data";
+import { isLogScale } from "../graph/ticks";
 import { Icon } from "../ui/Icon";
+import type { FitLabelOptions } from "../model/types";
+import { useFitPreview } from "./FitPreview";
+import { FitLabelFields, StoredFitLabelFields, revealFitLabel } from "./FitLabelFields";
 
 const FUNCTION_OPTIONS = [...BUILTIN_FUNCTIONS.map((f) => ({ value: f.id, label: f.name })), { value: "poly4", label: "Polynomial (degree 4)" }, { value: "poly5", label: "Polynomial (degree 5)" }, { value: "custom", label: "Custom expression…" }];
 
@@ -19,6 +23,8 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
     useDialogs.getState().setRangePick(null);
     useDialogs.getState().setFitDialog(null);
   };
+  // the preview curve belongs to the open panel: it goes when the panel does (closed, or its figure put away)
+  useEffect(() => () => useFitPreview.getState().set(null), []);
   const sheets = useStore((s) => s.project.sheets); // re-render on data changes; the project itself is read on demand
   const graphs = useStore((s) => s.project.graphs);
   const project = useStore.getState().project;
@@ -51,10 +57,16 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
   const [outcome, setOutcome] = useState<FitOutcome | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [fitPlotIdDone, setFitPlotIdDone] = useState<string | null>(existingFit?.id ?? null);
+  // "Fit on": null follows the fit that exists, else the Y axis (log axis → log scale) at the moment the fit is made
+  const [scaleChoice, setScaleChoice] = useState<"linear" | "log" | null>(null);
+  // the results label of a fit that is not on the graph yet (afterwards the stored fit holds it)
+  const [newLabel, setNewLabel] = useState<FitLabelOptions | null>(null);
   const picking = useDialogs((s) => s.rangePick);
 
   const source = candidates.find((p) => p.id === srcId);
   const hasErr = source ? !!getPlotData(project, source).yErr : false;
+  const yAxisLog = !!source && !!layer && isLogScale((source.yAxis === "y2" ? (layer.axes.y2 ?? layer.axes.y) : layer.axes.y).scale);
+  const scale: "linear" | "log" = scaleChoice ?? (prefill ? (prefill.scale === "log" ? "log" : "linear") : yAxisLog ? "log" : "linear");
 
   let def: FitFunctionDef | null = null;
   let defError: string | null = null;
@@ -76,6 +88,14 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
     setError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [functionId, expression, srcId]);
+  useEffect(() => {
+    setScaleChoice(null);
+    setNewLabel(null);
+  }, [srcId]);
+  // a preview shows one fit: it goes as soon as what is fitted, or how, is changed
+  useEffect(() => {
+    useFitPreview.getState().set(null);
+  }, [functionId, expression, srcId, useRange, rangeFrom, rangeTo, weighted, scale]);
 
   const dataRange = useMemo(() => {
     if (!source) return null;
@@ -85,18 +105,23 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
     return [e.min, e.max];
   }, [project, source, sheets]);
 
-  const request = () => ({ plotId: source!.id, functionId, expression, guess, fixed, rangeFrom: useRange ? rangeFrom : null, rangeTo: useRange ? rangeTo : null, weighted, showBand, showPredBand });
+  const request = () => ({ plotId: source!.id, functionId, expression, guess, fixed, rangeFrom: useRange ? rangeFrom : null, rangeTo: useRange ? rangeTo : null, weighted, showBand, showPredBand, scale });
 
   const runPreview = () => {
     if (!def || !source || !layer) return;
     setError(null);
     try {
-      const out = computeFit(project, request(), layer);
+      const req = request();
+      const out = computeFit(project, req, layer);
       setOutcome(out);
       setGuess(out.result.params.map((v) => Number(v.toPrecision(6))));
+      // draw the fitted curve over the figure: seen at once, and not part of the project until "Add fit to graph"
+      const curve = fitCurvePoints(out, req.rangeFrom, req.rangeTo, isLogScale(layer.axes.x.scale));
+      useFitPreview.getState().set({ graphId, layerId, yAxis: source.yAxis === "y2" ? "y2" : "y", x: curve.x, y: curve.y });
     } catch (e) {
       setError((e as Error).message);
       setOutcome(null);
+      useFitPreview.getState().set(null);
     }
   };
 
@@ -104,12 +129,18 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
     if (!def || !source) return;
     setError(null);
     try {
-      const { plotId: fitPlotId, outcome: out } = applyFit({ graphId, layerId, ...request(), existingFitPlotId: existingFit?.id });
+      // a new fit takes the label chosen in the panel along (one undo step); an existing fit keeps its own
+      const { plotId: fitPlotId, outcome: out } = applyFit({ graphId, layerId, ...request(), ...(existingFit ? {} : { label: newLabel }), existingFitPlotId: existingFit?.id });
+      useFitPreview.getState().set(null); // the real curve takes its place
       const id = fitPlotId || existingFit?.id || null;
       setFitPlotIdDone(id);
       setOutcome(out);
       setGuess(out.result.params.map((v) => Number(v.toPrecision(6))));
-      useDialogs.getState().showToast(existingFit ? "Fit updated" : "Fit curve and report sheet added");
+      useDialogs.getState().showToast(existingFit ? "Fit updated" : newLabel ? "Fit curve and report sheet added; results label placed right of the page" : "Fit curve and report sheet added");
+      if (!existingFit && newLabel && id) {
+        const l = useStore.getState().project.graphs.find((g) => g.id === graphId)?.layers.find((x) => x.id === layerId);
+        revealFitLabel(l?.texts.find((t) => t.fitId === id)?.id);
+      }
     } catch (e) {
       setError((e as Error).message);
     }
@@ -134,22 +165,30 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
 
   if (!graph || !layer) return null;
   const f = (v: number) => (Number.isFinite(v) ? Number(v.toPrecision(5)).toString() : "–");
+  const previewShown = useFitPreview((s) => !!s.curve && s.curve.graphId === graphId && s.curve.layerId === layerId);
+  const lost = new Set(outcome?.result.undetermined ?? []);
+  const of = outcome?.result.scale === "log" ? " (log y)" : "";
 
   return (
     <div className="fit-panel">
       <div className="panel-head">
         <Icon name="fit" size={14} />
         <span>Fit a curve</span>
-        <span className="hint" style={{ fontWeight: 400 }} title="Click a plot on the graph to fit it. Fit (preview) shows the parameters before the curve is added; initial values come from the data.">
+        <span className="hint" style={{ fontWeight: 400 }} title="Click a plot on the graph to fit it. Fit (preview) draws the fitted curve over the figure as a dashed line and shows its parameters, without adding anything to the graph; Add fit to graph makes it a plot. Initial values come from the data.">
           {layer.name}
         </span>
+        {previewShown && (
+          <span className="note" style={{ fontWeight: 400 }} title="The dashed curve on the figure is a preview. It is not part of the graph or of an export, and goes when you change the fit, add it or close this panel.">
+            Preview on the figure (dashed)
+          </span>
+        )}
         <span style={{ flex: 1 }} />
         {fitPlotIdDone && (
           <button className="btn small" onClick={() => plotResiduals(graphId, layerId, fitPlotIdDone)}>
             Residual plot
           </button>
         )}
-        <button className="btn small" onClick={runPreview} disabled={!def || !source}>
+        <button className="btn small" onClick={runPreview} disabled={!def || !source} title="Run the fit and draw its curve over the figure as a dashed line, without adding it to the graph">
           Fit (preview)
         </button>
         <button className="btn small primary" onClick={commit} disabled={!def || !source}>
@@ -195,6 +234,19 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
             <Row label="">
               <CheckField label="Weight by Y errors (1/σ²)" checked={weighted} disabled={!hasErr} onChange={setWeighted} />
             </Row>
+            <Row
+              label="Fit on"
+              title="Linear scale: the usual least squares, the curve stays close to the points in y. Log scale: the differences of log y are made small, so every decade counts alike. Use it for data that spans decades and is shown on a logarithmic Y axis (a power law, a decay over orders of magnitude). Points with y of zero or below are left out, and R² then refers to log y. A new fit starts on the log scale when the Y axis is logarithmic."
+            >
+              <SelectField
+                value={scale}
+                options={[
+                  { value: "linear", label: "Linear scale" },
+                  { value: "log", label: "Log scale (log y)" },
+                ]}
+                onChange={(v) => setScaleChoice(v)}
+              />
+            </Row>
             <Row label="">
               <CheckField label="Draw 95% confidence band" checked={showBand} onChange={setShowBand} />
             </Row>
@@ -215,7 +267,9 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
               <tbody>
                 {def?.params.map((name, i) => (
                   <tr key={name}>
-                    <td className="mono">{name}</td>
+                    <td className="mono" data-label={def?.labels?.[i] || undefined} title={def?.labels?.[i] ? `${name}: ${def.labels[i]}` : undefined}>
+                      {name}
+                    </td>
                     <td style={{ padding: 1 }}>
                       <NumberField value={guess[i] ?? 1} onCommit={(v) => setGuess(guess.map((g, j) => (j === i ? v : g)))} />
                     </td>
@@ -223,7 +277,7 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
                       <input type="checkbox" checked={fixed[i] ?? false} onChange={(e) => setFixed(fixed.map((fx, j) => (j === i ? e.target.checked : fx)))} />
                     </td>
                     <td className="mono" style={{ color: "var(--text-2)" }}>
-                      {outcome ? f(outcome.result.errors[i]) : ""}
+                      {outcome ? (lost.has(i) ? "not determined" : f(outcome.result.errors[i])) : ""}
                     </td>
                   </tr>
                 ))}
@@ -231,9 +285,9 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
             </table>
             {outcome && (
               <div style={{ fontSize: 12, display: "grid", gridTemplateColumns: "auto 1fr auto 1fr", gap: "1px 10px", fontVariantNumeric: "tabular-nums" }}>
-                <span style={{ color: "var(--text-2)" }}>R²</span>
+                <span style={{ color: "var(--text-2)" }}>R²{of}</span>
                 <span>{f(outcome.result.rSquared)}</span>
-                <span style={{ color: "var(--text-2)" }}>Adj. R²</span>
+                <span style={{ color: "var(--text-2)" }}>Adj. R²{of}</span>
                 <span>{f(outcome.result.adjRSquared)}</span>
                 <span style={{ color: "var(--text-2)" }}>Reduced χ²</span>
                 <span>{f(outcome.result.reducedChi2)}</span>
@@ -246,10 +300,23 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
                     {outcome.result.leftOut} {outcome.result.leftOut === 1 ? "point" : "points"} without a Y error left out of the weighted fit
                   </span>
                 )}
+                {!!outcome.result.leftOutLog && (
+                  <span style={{ gridColumn: "1 / -1", color: "var(--text-2)" }}>
+                    {outcome.result.leftOutLog} {outcome.result.leftOutLog === 1 ? "point" : "points"} with y ≤ 0 left out of the log-scale fit
+                  </span>
+                )}
                 {outcome.result.message && <span style={{ gridColumn: "1 / -1", color: "var(--danger)" }}>{outcome.result.message}</span>}
+                {outcome.result.warning && (
+                  <span className="fit-warning" style={{ gridColumn: "1 / -1", color: "var(--danger)" }}>
+                    {outcome.result.warning}
+                  </span>
+                )}
               </div>
             )}
             {error && <div style={{ color: "var(--danger)", fontSize: 11.5 }}>{error}</div>}
+            <div className="fit-label-fields" style={{ marginTop: 8 }}>
+              {existingFit ? <StoredFitLabelFields graphId={graphId} layer={layer} plot={existingFit} /> : <FitLabelFields value={newLabel} onChange={setNewLabel} />}
+            </div>
           </div>
         </div>
       )}

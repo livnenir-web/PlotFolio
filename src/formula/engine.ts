@@ -4,7 +4,24 @@ import { columnLetter } from "../model/defaults";
 
 const math = create(all, { number: "number" });
 
-const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// Names may use the letters of any alphabet (λ_max, Δρ, Größe, температура): the parser's own list stops at Latin
+// and Greek. Accents typed as separate marks count as part of the letter they follow.
+const NAME_START = /[\p{L}_]/u;
+const NAME_CHAR = /[\p{L}\p{M}\p{N}_]/u;
+const parserIsAlpha = math.parse.isAlpha;
+math.parse.isAlpha = (c: string, cPrev: string, cNext: string) => parserIsAlpha(c, cPrev, cNext) || /[\p{L}\p{M}]/u.test(c);
+
+math.import(
+  {
+    /** The natural logarithm, as it is written in most formulas. */
+    ln: (x: number) => math.log(x),
+    /** if(condition, a, b): a where the condition holds, b elsewhere; an empty condition gives an empty cell. */
+    if: (cond: unknown, a: unknown, b: unknown) => (typeof cond === "number" && Number.isNaN(cond) ? NaN : cond ? a : b),
+  },
+  { override: false },
+);
+
+const IDENT = /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u;
 /** Put in a formula in place of a reference to a column that was deleted; such a formula reports DELETED_REF_ERROR. */
 export const DELETED_REF = "deleted_column";
 export const DELETED_REF_ERROR = "Uses a deleted column";
@@ -56,6 +73,23 @@ const AGGREGATES: Record<string, (xs: number[]) => number> = {
     return f.length ? f[f.length - 1] : NaN;
   },
 };
+
+/**
+ * Functions that read a whole column and give a whole column back (aggregates give one number). Empty cells stay
+ * empty and are passed over.
+ */
+const COLUMN_FUNCTIONS: Record<string, (xs: number[]) => number[]> = {
+  /** Running sum down the column: row k holds the sum of rows 1…k. */
+  cumsum: (xs) => {
+    let sum = 0;
+    return xs.map((v) => (Number.isFinite(v) ? (sum += v) : NaN));
+  },
+  /** Change since the row above: row k holds x[k] − x[k−1]; the first row is empty. `cumsum(diff(A))` + A[1] gives A back. */
+  diff: (xs) => xs.map((v, k) => (k === 0 ? NaN : v - xs[k - 1])),
+};
+
+/** Shown when a formula gives a list, a matrix or another thing that cannot be written into a cell. */
+export const NOT_A_VALUE_ERROR = "This formula does not give one value per row. Use a function that works on single numbers, or mean, sum, cumsum, diff for whole columns.";
 
 export interface NameMap {
   /** symbol name → column index */
@@ -153,9 +187,9 @@ function identifierTokens(expr: string): IdentToken[] {
       i += m ? m[0].length : 1;
       continue;
     }
-    if (/[A-Za-z_$]/.test(ch)) {
+    if (ch === "$" || NAME_START.test(ch)) {
       let j = i + 1;
-      while (j < len && /[A-Za-z0-9_$]/.test(expr[j])) j++;
+      while (j < len && (expr[j] === "$" || NAME_CHAR.test(expr[j]))) j++;
       let before = i - 1;
       while (before >= 0 && /\s/.test(expr[before])) before--;
       let after = j;
@@ -240,6 +274,8 @@ interface EvalContext {
   columns: readonly Column[];
   names: NameMap;
   rows: number;
+  /** results of column functions (cumsum …), read per row under a made-up symbol name */
+  computed?: Map<string, number[]>;
 }
 
 function evalPerRow(node: MathNode, ctx: EvalContext): { values: CellValue[]; error?: string } {
@@ -253,15 +289,24 @@ function evalPerRow(node: MathNode, ctx: EvalContext): { values: CellValue[]; er
   for (let r = 0; r < ctx.rows; r++) {
     scope.i = r + 1;
     for (const s of symbolNames) scope[s.name] = cellToScope(ctx.columns[s.idx].values[r] ?? null);
+    if (ctx.computed) for (const [name, vals] of ctx.computed) scope[name] = vals[r] ?? NaN;
     try {
       const v = compiled.evaluate(scope);
       out[r] = normalizeResult(v);
+      if (!error && !isCellResult(v)) error = NOT_A_VALUE_ERROR;
     } catch (e) {
       out[r] = null;
       if (!error) error = (e as Error).message;
     }
   }
   return { values: out, error };
+}
+
+/** A result that is a value (a complex number, e.g. sqrt(-1), is one: its cell stays empty without a message). */
+function isCellResult(v: unknown): boolean {
+  const t = typeof v;
+  if (t === "number" || t === "boolean" || t === "string" || t === "bigint") return true;
+  return !!v && (v as { isComplex?: boolean }).isComplex === true;
 }
 
 function normalizeResult(v: unknown): CellValue {
@@ -278,11 +323,15 @@ function hasAggregate(node: MathNode, ctx: EvalContext): boolean {
     if (found || n.type !== "FunctionNode") return;
     const fn = n as unknown as { fn: { name: string }; args: MathNode[] };
     if (AGGREGATES[fn.fn.name] && fn.args.length === 1 && collectRefs(fn.args[0], ctx.names).size > 0) found = true;
+    if (COLUMN_FUNCTIONS[fn.fn.name] && fn.args.length === 1) found = true;
   });
   return found;
 }
 
-/** Replace aggregate calls over columns (mean(B), max(A*2) …) with constants. Returns the same node when there are none. */
+/**
+ * Replace aggregate calls over columns (mean(B), max(A*2) …) with constants, and column functions (cumsum(A),
+ * diff(A)) with a symbol that reads their result per row. Returns the same node when there are none.
+ */
 function foldAggregates(node: MathNode, ctx: EvalContext): MathNode {
   if (!hasAggregate(node, ctx)) return node;
   return node.transform((n) => {
@@ -294,6 +343,15 @@ function foldAggregates(node: MathNode, ctx: EvalContext): MathNode {
         const { values } = evalPerRow(inner, ctx);
         const nums = values.map((v) => (typeof v === "number" ? v : NaN));
         return new math.ConstantNode(agg(nums));
+      }
+      const colFn = COLUMN_FUNCTIONS[fn.fn.name];
+      if (colFn && fn.args.length === 1) {
+        // cumsum(A), diff(B*2), cumsum(i): work the argument out for every row, then read the result row by row
+        const { values } = evalPerRow(foldAggregates(fn.args[0], ctx), ctx);
+        const computed = (ctx.computed ??= new Map());
+        const name = `__column_result_${computed.size}`;
+        computed.set(name, colFn(values.map((v) => (typeof v === "number" ? v : NaN))));
+        return new math.SymbolNode(name);
       }
     }
     return n;

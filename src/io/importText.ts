@@ -79,6 +79,27 @@ function mostlyNumeric(row: string[]): boolean {
   return n > 0 && n * 2 >= filled;
 }
 
+const plainNumber = (s: string): number => {
+  const v = toCell(s, false);
+  const w = typeof v === "number" ? v : toCell(s, true);
+  return typeof w === "number" ? w : NaN;
+};
+
+/**
+ * A matrix written with its coordinates: the corner cell is empty, the rest of the first row holds the X values
+ * (numbers that only rise or only fall), and the first column below holds the Y values.
+ */
+export function isMatrixHeader(rows: string[][], headerRow = 1): boolean {
+  const head = rows[headerRow - 1];
+  const below = rows.slice(headerRow, headerRow + 5);
+  if (!head || head.length < 3 || below.length < 2 || head[0].trim() !== "") return false;
+  const xs = head.slice(1).map(plainNumber);
+  if (!xs.every(Number.isFinite)) return false;
+  const rising = xs[1] > xs[0];
+  for (let i = 1; i < xs.length; i++) if (rising ? !(xs[i] > xs[i - 1]) : !(xs[i] < xs[i - 1])) return false;
+  return below.every((r) => Number.isFinite(plainNumber(r[0] ?? "")) && mostlyNumeric(r));
+}
+
 export interface TableLayout {
   headerRow: number;
   unitsRow: number;
@@ -86,11 +107,15 @@ export interface TableLayout {
 }
 
 /**
- * Where the header, the units and the data are (1-based rows, 0 = none). The first row is a header when it is
- * mostly text and a row of numbers follows; a text row between the two holds the units.
+ * Where the header, the units and the data are (1-based rows, 0 = none). There is a header when the first row is
+ * mostly text and a row of numbers follows: the names are in the row above the numbers, or two rows above with the
+ * units between. Note lines before the table are passed over.
  */
 export function guessLayout(rows: string[][]): TableLayout {
   const none: TableLayout = { headerRow: 0, unitsRow: 0, firstDataRow: 1 };
+  // a matrix with its X values in the first row: these become the column names, which a heatmap, contour plot or
+  // surface reads as X ("X from column names")
+  if (isMatrixHeader(rows)) return { headerRow: 1, unitsRow: 0, firstDataRow: 2 };
   if (rows.length < 2 || mostlyNumeric(rows[0])) return none;
   const scan = Math.min(rows.length, 20);
   let data = -1;
@@ -99,6 +124,19 @@ export function guessLayout(rows: string[][]): TableLayout {
     // no row of numbers (text columns): a header when the second row has more numbers than the first
     return numericCount(rows[0]) < numericCount(rows[1]) ? { headerRow: 1, unitsRow: 0, firstDataRow: 2 } : none;
   }
+  // Count back from the first row of numbers: the row above it holds the names, or the units with the names one
+  // row further up. Lines that fill a single cell of a table with several columns are notes ("Instrument: …"),
+  // unless such a line sits between the names and the data (units given for one column only).
+  const filled = (r: string[] | undefined) => (r ? r.filter((c) => c.trim() !== "").length : 0);
+  const oneColumn = filled(rows[data]) <= 1;
+  const tableRow = (i: number) => i >= 0 && (oneColumn ? filled(rows[i]) > 0 : filled(rows[i]) >= 2);
+  const a = data - 1;
+  const b = data - 2;
+  if (tableRow(a)) {
+    return tableRow(b) ? { headerRow: b + 1, unitsRow: a + 1, firstDataRow: data + 1 } : { headerRow: a + 1, unitsRow: 0, firstDataRow: data + 1 };
+  }
+  if (tableRow(b)) return { headerRow: b + 1, unitsRow: a + 1, firstDataRow: data + 1 };
+  // only notes above the numbers: as before, the first line names the first column
   return { headerRow: 1, unitsRow: data >= 2 ? 2 : 0, firstDataRow: data + 1 };
 }
 
@@ -157,6 +195,24 @@ export function toCell(raw: string, decimalComma: boolean): CellValue {
   return Number.isFinite(n) ? n : s;
 }
 
+/**
+ * Words instruments and spreadsheets write for "no value". Unlike NaN and NA they are also ordinary text, so they
+ * count as missing only in a column whose other cells are all numbers; a column of text keeps them.
+ */
+const SOFT_MISSING = new Set(["n/a", "#n/a", "-", "null"]);
+function softMissingToEmpty(values: CellValue[]): CellValue[] {
+  let numbers = 0;
+  let soft = 0;
+  for (const v of values) {
+    if (typeof v === "number") numbers++;
+    else if (typeof v === "string") {
+      if (!SOFT_MISSING.has(v.toLowerCase())) return values; // real text: leave the column as it is
+      soft++;
+    }
+  }
+  return soft > 0 && numbers > 0 ? values.map((v) => (typeof v === "string" ? null : v)) : values;
+}
+
 export function defaultDesignations(count: number): Designation[] {
   return Array.from({ length: count }, (_, i) => (i === 0 ? "X" : "Y"));
 }
@@ -176,10 +232,16 @@ export function tableToSheet(rows: string[][], opts: TextImportOptions, name: st
   const units = opts.unitsRow > 0 ? rows[opts.unitsRow - 1] ?? [] : [];
   const data = rows.slice(Math.max(0, opts.firstDataRow - 1));
   const designations = defaultDesignations(nCols);
+  // X values of a matrix become names a plot can read as numbers: "0,5" in a decimal-comma file is named 0.5
+  const xNames = opts.decimalComma && opts.headerRow > 0 && isMatrixHeader(rows, opts.headerRow);
   const columns: Column[] = [];
   for (let c = 0; c < nCols; c++) {
     const col = newColumn(designations[c]);
     let longName = (header[c] ?? "").trim();
+    if (xNames && c > 0) {
+      const x = toCell(longName, true);
+      if (typeof x === "number") longName = String(x);
+    }
     let unit = (units[c] ?? "").trim();
     const split = unit ? null : splitNameUnits(longName);
     if (split) {
@@ -188,7 +250,7 @@ export function tableToSheet(rows: string[][], opts: TextImportOptions, name: st
     }
     col.longName = longName;
     col.units = unit;
-    col.values = data.map((r) => toCell(r[c] ?? "", opts.decimalComma));
+    col.values = softMissingToEmpty(data.map((r) => toCell(r[c] ?? "", opts.decimalComma)));
     columns.push(col);
   }
   return { id: uid(), name, columns };

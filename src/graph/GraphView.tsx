@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useInspectorSections } from "../ui/Fields";
 import { markupToPlain } from "./textMarkup";
 import { flushSync } from "react-dom";
 import type { Graph, Layer, Plot, Selection, Shape, ShapeKind, TextItem } from "../model/types";
@@ -8,7 +9,7 @@ import { oneUndoStep, pauseHistory, resumeHistory, useStore } from "../model/sto
 import { canExclude, isExcludedPlot, type ExcludeResult } from "../model/exclude";
 import { getPlotData, plotRowIndices } from "./data";
 import { uid, uniqueName } from "../model/defaults";
-import { layoutGraph } from "./layout";
+import { CANVAS_MARGIN_MM, layoutGraph } from "./layout";
 import { GraphSvg } from "./render/GraphSvg";
 import { smoothPath } from "./paths";
 import { PX_PER_MM_96, ptToMm } from "./units";
@@ -17,6 +18,7 @@ import { useContextMenu, type MenuItem } from "../ui/ContextMenu";
 import { useDialogs } from "../app/dialogs";
 import { exportGraphAs } from "../export/exportGraph";
 import { FitPanel } from "../fit/FitDialog";
+import { FitPreviewOverlay } from "../fit/FitPreview";
 import { keyHint, keyHintSuffix, useShortcuts } from "../app/shortcuts";
 import { ALT_KEY, formatKeys, IS_MAC } from "../app/menuModel";
 import { animationFrame, frameSchedule, isAnimated } from "./animation";
@@ -2309,6 +2311,19 @@ export function GraphView({ graph }: { graph: Graph }) {
       items.push(
         { label: "Go to data sheet", disabled: !src, onSelect: () => src && goToDataSheet(src.sheetId, src.colIds) },
         { label: "Fit a curve…", onSelect: () => useDialogs.getState().setFitDialog({ graphId: graph.id, layerId: sel.layerId, plotId: sel.plotId }) },
+        ...(plot && ["scatter", "line", "lineScatter", "bar"].includes(plot.type)
+          ? [
+              {
+                label: "Error bars…",
+                onSelect: () => {
+                  // the plot is selected by the right-click: bring its Error bars section forward
+                  const sec = useInspectorSections.getState();
+                  sec.setTab("plot", "style");
+                  sec.setOpen("plot/style", "Error bars");
+                },
+              } as MenuItem,
+            ]
+          : []),
         { label: many ? `Copy ${pasteTargets.length} plots to new figure` : "Copy to new figure", onSelect: copyToNewFigure },
         ...(analyze.length ? [{ type: "submenu", label: many ? `Analyze ${pasteTargets.length} ${opFits("smooth", graph, ids) ? "curves" : "plots"}` : "Analyze", items: analyze } as MenuItem] : []),
         // one curve of a time series is no group; boxes, histograms and bars are, and so are several selected plots
@@ -2506,6 +2521,9 @@ export function GraphView({ graph }: { graph: Graph }) {
   })();
   const handle = 6 / pxPerMm; // handle size in mm so it stays 6px on screen
 
+  // a legend that crosses the right edge of the page is cut off in exports: say so, and offer the room it needs
+  const legendCutMm = layout.layers.reduce((m, ll) => (ll.layer.legend.visible && ll.legend.entries.length && ll.legend.x < layout.widthMm && ll.legend.x + ll.legend.w > layout.widthMm ? Math.max(m, ll.legend.x + ll.legend.w) : m), 0);
+
   return (
     <div className="graph-view">
       <div className="graph-toolbar">
@@ -2698,6 +2716,7 @@ export function GraphView({ graph }: { graph: Graph }) {
                 <path className="veil" fillRule="evenodd" d={`M-3000 -3000H${sizeMm.w + 3000}V${sizeMm.h + 3000}H-3000ZM0 0V${sizeMm.h}H${sizeMm.w}V0Z`} />
                 {desk && <rect className="edge" x={0} y={0} width={sizeMm.w} height={sizeMm.h} fill="none" strokeWidth={1 / pxPerMm} />}
               </g>
+              <FitPreviewOverlay layout={shownLayout} />
               {selShape && cropShapeId === selShape.id && selShape.kind === "image" && (
                 <g className="ui-handles ui-crop" ref={shapeHandlesRef}>
                   <rect x={Math.min(selShape.x1, selShape.x2)} y={Math.min(selShape.y1, selShape.y2)} width={Math.abs(selShape.x2 - selShape.x1)} height={Math.abs(selShape.y2 - selShape.y1)} fill="none" stroke="#ff9500" strokeWidth={1.5 / pxPerMm} strokeDasharray="1 0.6" pointerEvents="none" />
@@ -2959,6 +2978,14 @@ export function GraphView({ graph }: { graph: Graph }) {
       {anim?.enabled && <AnimationBar graph={graph} />}
       <div className="statusbar">
         <span>{layerMode ? "Layer mode: click layers to select them (clicks add up), drag a selected layer to move them all, Shift+click removes one" : `Canvas ${layout.widthMm} × ${layout.heightMm} mm${selLayer ? ` · ${selLayer.name}: ${selLayer.frame.wMm} × ${selLayer.frame.hMm} mm` : ""}`}</span>
+        {!layerMode && legendCutMm > 0 && (
+          <span className="cut-note" title="Part of a legend lies beyond the right edge of the page and would be cut off in an export. Widen the page, drag the legend, or shorten its names.">
+            A legend is cut off at the page edge
+            <button className="btn small" onClick={() => useStore.getState().updateGraph(graph.id, (g) => void (g.canvas.widthMm = Math.ceil((legendCutMm + CANVAS_MARGIN_MM) * 2) / 2))}>
+              Widen the page
+            </button>
+          </span>
+        )}
         {!layerMode && (
           <span className="gesture-hint" title="What you can do with the mouse and keyboard here. Every shortcut and gesture is listed under Shortcuts and Gestures.">
             {gestureHint}

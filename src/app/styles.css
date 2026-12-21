@@ -1020,6 +1020,19 @@ button.keycap:hover {
 .statusbar > span:first-child {
   flex: none;
 }
+/* a warning about the figure with its one-click remedy: plain text, the button says what it does */
+.statusbar .cut-note {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+}
+.statusbar .cut-note .btn.small {
+  padding: 0 6px;
+  font-size: 11px;
+  line-height: 15px;
+}
 
 /* progress of an animation export */
 .anim-progress {
@@ -1923,6 +1936,23 @@ input[type="range"] {
 }
 .fit-panel {
   background: var(--bg);
+}
+/* a parameter's readable name after its name in the function ("a · slope"): not part of the cell's own text */
+.fit-panel .preview-table td[data-label]::after {
+  content: " · " attr(data-label);
+  font-family: var(--font, inherit);
+  color: var(--text-2);
+}
+/* the curve of "Fit (preview)": dashed, over the figure on screen only */
+.fit-preview-curve .halo {
+  stroke: #fff;
+  stroke-opacity: 0.85;
+  stroke-width: 4px;
+}
+.fit-preview-curve .line {
+  stroke: #d62728;
+  stroke-width: 2px;
+  stroke-dasharray: 7 4;
 }
 .fit-panel .panel-head {
   background: var(--bg-2);

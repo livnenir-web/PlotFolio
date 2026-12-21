@@ -3,6 +3,7 @@ import { PROJECT_VERSION, defaultGraphDefaults } from "../model/defaults";
 import { endEdit, useStore } from "../model/store";
 import { addRecent, removeRecent } from "./recent";
 import { linkBrackets } from "../model/brackets";
+import { useDialogs } from "../app/dialogs";
 import {
   appDataDir,
   baseName,
@@ -42,8 +43,9 @@ export function deserializeProjectFile(text: string): { project: Project; view: 
 function parseProject(raw: Partial<Project>): Project {
   if (!raw || !Array.isArray(raw.sheets) || !Array.isArray(raw.graphs)) throw new Error("Not a PlotFolio project file");
   const defaults = { ...defaultGraphDefaults(), ...(raw.defaults ?? {}) };
-  // older files: log10 axes had no minor-tick control; keep their classic 2…9 marks
-  for (const g of raw.graphs) for (const l of g.layers ?? []) for (const a of Object.values(l.axes ?? {})) if (a && a.scale === "log" && a.minorCount === 1) a.minorCount = 8;
+  // before version 3 a log10 axis could hold the linear default (1) without anyone having chosen it: such files
+  // keep the classic 2…9 marks. From version 3 on, 1 is what the user set and stays.
+  if ((raw.version ?? 1) < 3) for (const g of raw.graphs) for (const l of g.layers ?? []) for (const a of Object.values(l.axes ?? {})) if (a && a.scale === "log" && a.minorCount === 1) a.minorCount = 8;
   // before version 2, 3D scatters always drew their symbols while `showMarkers` was false: keep them visible
   if ((raw.version ?? 1) < 2) for (const g of raw.graphs) for (const l of g.layers ?? []) for (const p of l.plots ?? []) if (p.type === "scatter3d") p.showMarkers = true;
   // brackets made before they knew their two plots: link each to the groups it stands over
@@ -68,7 +70,12 @@ export async function saveProjectResult(as = false): Promise<"saved" | "canceled
   try {
     if (as || !path) {
       if (!isTauri()) {
-        await saveTextAs(serializeProject(st.project), PROJECT_FILTER, `${st.project.name}.plotproj`);
+        // the browser hands the file over as a download: there is no path to keep, but the project is saved
+        const file = `${st.project.name}.plotproj`;
+        await saveTextAs(serializeProject(st.project), PROJECT_FILTER, file);
+        if (useStore.getState().project === st.project) useStore.setState({ savedRef: st.project, dirty: false });
+        useDialogs.getState().showToast(`Saved ${file} to your downloads`);
+        void updateTitle();
         return "saved";
       }
       path = await pickSaveFile(PROJECT_FILTER, `${st.project.name}.plotproj`);

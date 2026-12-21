@@ -33,8 +33,19 @@ export const OKABE_ITO = [
 
 export const DEFAULT_FONT = "Arial";
 
-/** 2: 3D scatter plots honor `showMarkers` (version-1 files are migrated in `parseProject`). */
-export const PROJECT_VERSION = 2;
+/** The largest canvas or data area a size field accepts, in mm: 2 m, well beyond an A0 poster (1189 mm). */
+export const MAX_CANVAS_MM = 2000;
+
+/** The resolutions a picture export offers, in dpi. The fields keep to them and to whole numbers. */
+export const MIN_EXPORT_DPI = 36;
+export const MAX_EXPORT_DPI = 2400;
+
+/**
+ * 2: 3D scatter plots honor `showMarkers` (version-1 files are migrated in `parseProject`).
+ * 3: a log10 axis keeps "1 minor tick" (older files held 1 as the untouched default and are opened with the
+ *    classic 2…9 marks).
+ */
+export const PROJECT_VERSION = 3;
 
 export function defaultGraphDefaults(): GraphDefaults {
   return {
@@ -204,6 +215,12 @@ export function newPlot(
   type: PlotType = "scatter",
 ): Plot {
   const color = d.colors[layer.nextColorIndex % d.colors.length];
+  // past the last color of the palette the colors start again: the curves of the second round are told apart by a
+  // dashed line and another symbol (third round: dotted …), so the ninth curve does not look like the first
+  const round = Math.floor(layer.nextColorIndex / Math.max(1, d.colors.length));
+  const roundLine = (["solid", "dash", "dot", "dashdot"] as const)[round % 4];
+  const roundMarker = (["circle", "square", "triangle", "diamond"] as const)[round % 4];
+  const byColumn = type === "scatter" || type === "line" || type === "lineScatter";
   return {
     id: uid(),
     name,
@@ -212,9 +229,9 @@ export function newPlot(
     color,
     showMarkers: type === "scatter" || type === "lineScatter" || type === "scatter3d",
     func: type === "function" ? { expression: "sin(x)", from: null, to: null, points: 400 } : undefined,
-    marker: { shape: "circle", sizePt: d.markerSizePt, filled: true },
+    marker: { shape: byColumn ? roundMarker : "circle", sizePt: d.markerSizePt, filled: true },
     showLine: type === "line" || type === "lineScatter" || type === "fitCurve" || type === "function",
-    line: { widthPt: type === "contour" ? 0.5 : d.lineWidthPt, style: "solid", dashPt: [4, 2], connect: "straight" },
+    line: { widthPt: type === "contour" ? 0.5 : d.lineWidthPt, style: byColumn ? roundLine : "solid", dashPt: [4, 2], connect: "straight" },
     errorBars: { capMm: 0.8, widthPt: 0.5, show: true },
     yAxis: "y",
     visible: true,

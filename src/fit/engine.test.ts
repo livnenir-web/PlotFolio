@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { fitCurve, predictWithBand, tQuantile } from "./engine";
-import { BUILTIN_FUNCTIONS, compileCustom, polynomialDef } from "./functions";
+import { BUILTIN_FUNCTIONS, compileCustom, dominantPeriod, polynomialDef, sineAt } from "./functions";
 
 const byId = (id: string) => BUILTIN_FUNCTIONS.find((f) => f.id === id)!;
 
@@ -124,5 +124,184 @@ describe("peak fits from automatic guesses", () => {
     expect(r.params[1]).toBeCloseTo(-2, 1);
     expect(r.params[2]).toBeCloseTo(-1, 1);
     expect(r.rSquared).toBeGreaterThan(0.95);
+  });
+});
+
+describe("fit on the log scale", () => {
+  const power = BUILTIN_FUNCTIONS.find((f) => f.id === "power")!;
+  // multiplicative noise over many decades: plain least squares only sees the largest values
+  const x = Array.from({ length: 40 }, (_, i) => Math.pow(10, -2 + (i * 6) / 39));
+  const wobble = (i: number) => 1 + 0.12 * Math.sin(i * 12.9898) * Math.cos(i * 4.1);
+  const y = x.map((v, i) => 0.0032 * Math.pow(v, -1.7) * wobble(i));
+
+  it("is ordinary least squares of log y against log x for a power law", () => {
+    const r = fitCurve(power, { x, y }, power.guess(x, y), { scale: "log" });
+    // the reference: a straight line through (ln x, ln y)
+    const lx = x.map(Math.log);
+    const ly = y.map(Math.log);
+    const n = x.length;
+    const mx = lx.reduce((a, b) => a + b, 0) / n;
+    const my = ly.reduce((a, b) => a + b, 0) / n;
+    const sxx = lx.reduce((a, v) => a + (v - mx) ** 2, 0);
+    const slope = lx.reduce((a, v, i) => a + (v - mx) * (ly[i] - my), 0) / sxx;
+    const ss = lx.reduce((a, v, i) => a + (ly[i] - my - slope * (v - mx)) ** 2, 0);
+    expect(r.params[1]).toBeCloseTo(slope, 8);
+    expect(r.params[0]).toBeCloseTo(Math.exp(my - slope * mx), 8);
+    expect(r.errors[1]).toBeCloseTo(Math.sqrt(ss / (n - 2) / sxx), 8);
+    expect(r.scale).toBe("log");
+    // R² refers to log y; `fitted` stays in y, `residuals` are differences of logs
+    expect(r.rSquared).toBeGreaterThan(0.999);
+    expect(r.fitted[0]).toBeCloseTo(r.params[0] * Math.pow(x[0], r.params[1]), 10);
+    expect(r.residuals[0]).toBeCloseTo(Math.log(y[0]) - Math.log(r.fitted[0]), 10);
+    expect(Math.abs(r.params[1] + 1.7)).toBeLessThan(3 * r.errors[1]);
+  });
+
+  it("leaves the plain fit as it was when no scale is asked for", () => {
+    const a = fitCurve(power, { x, y }, power.guess(x, y));
+    const b = fitCurve(power, { x, y }, power.guess(x, y), { scale: "linear" });
+    expect(a.params).toEqual(b.params);
+    expect(a.errors).toEqual(b.errors);
+    expect(a.scale).toBeUndefined();
+  });
+
+  it("leaves out points with y of zero or below and counts them", () => {
+    const y2 = [...y];
+    y2[3] = 0;
+    y2[7] = -1;
+    const r = fitCurve(power, { x, y: y2 }, power.guess(x, y), { scale: "log" });
+    expect(r.leftOutLog).toBe(2);
+    expect(r.n).toBe(38);
+    expect(r.params[1]).toBeCloseTo(-1.7, 1);
+  });
+
+  it("weights by the relative error (σ / y)", () => {
+    const sigma = y.map((v) => 0.12 * v);
+    const w = fitCurve(power, { x, y, sigma }, power.guess(x, y), { scale: "log", weighted: true });
+    const u = fitCurve(power, { x, y }, power.guess(x, y), { scale: "log" });
+    // equal relative errors are equal weights on the log scale
+    expect(w.params[1]).toBeCloseTo(u.params[1], 8);
+  });
+
+  it("says so when the function is not positive at the start", () => {
+    const linear = BUILTIN_FUNCTIONS.find((f) => f.id === "expDecay")!;
+    expect(() => fitCurve(linear, { x: [1, 2, 3, 4], y: [4, 3, 2, 1] }, [-5, -1, 1], { scale: "log", fixed: [true, true, true] })).toThrow(/log scale/);
+  });
+});
+
+describe("parameters the data cannot determine", () => {
+  const x = Array.from({ length: 21 }, (_, i) => i * 2.5);
+  const noise = (i: number) => 0.03 * Math.sin(i * 7.3 + 1);
+  const y = x.map((v, i) => 0.05 + 0.021 * v + noise(i));
+
+  it("a product of two parameters: neither gets an error, the third keeps its true one", () => {
+    const def = compileCustom("a*b*x + c");
+    const r = fitCurve(def, { x, y }, [1, 1, 1]);
+    expect(r.converged).toBe(true);
+    expect(r.undetermined).toEqual([0, 1]);
+    expect(r.errors[0]).toBeNaN();
+    expect(r.errors[1]).toBeNaN();
+    expect(r.warning).toBe("a and b cannot be determined separately from these data; simplify the function or fix one of them.");
+    // the product and the intercept are what a straight line gives
+    const line = fitCurve(BUILTIN_FUNCTIONS[0], { x, y }, [0, 0]);
+    expect(r.params[0] * r.params[1]).toBeCloseTo(line.params[0], 6);
+    expect(r.params[2]).toBeCloseTo(line.params[1], 6);
+    // same error as the line's intercept, but for the one degree of freedom the extra parameter costs
+    expect(r.errors[2]).toBeCloseTo(line.errors[1] * Math.sqrt(line.dof / r.dof), 6);
+    // fixing one of them makes the other determined
+    const fixed = fitCurve(def, { x, y }, [1, 1, 1], { fixed: [false, true, false] });
+    expect(fixed.undetermined).toBeUndefined();
+    expect(fixed.warning).toBeUndefined();
+    expect(fixed.errors[0]).toBeCloseTo(line.errors[0], 8);
+  });
+
+  it("a parameter that changes nothing at the data has no error", () => {
+    const def = compileCustom("a*x + b + 0*c");
+    const r = fitCurve(def, { x, y }, [1, 1, 1]);
+    expect(r.undetermined).toEqual([2]);
+    expect(r.warning).toMatch(/^c has no effect on the curve/);
+    expect(r.errors[0]).toBeGreaterThan(0);
+  });
+
+  it("a Gaussian on a straight line is called poorly determined, and keeps its errors", () => {
+    const def = BUILTIN_FUNCTIONS.find((f) => f.id === "gaussian")!;
+    const r = fitCurve(def, { x, y }, def.guess(x, y));
+    expect(r.undetermined).toBeUndefined();
+    expect(r.warning).toMatch(/are poorly determined by these data/);
+    expect(r.errors.every((e) => Number.isFinite(e))).toBe(true);
+  });
+
+  it("well-determined fits get no remark, also when an offset is zero within its error", () => {
+    const line = fitCurve(BUILTIN_FUNCTIONS[0], { x, y: x.map((v, i) => 2 * v + noise(i)) }, [0, 0]);
+    expect(Math.abs(line.params[1])).toBeLessThan(line.errors[1] * 3);
+    expect(line.warning).toBeUndefined();
+    const decay = BUILTIN_FUNCTIONS.find((f) => f.id === "expDecay")!;
+    const r = fitCurve(decay, { x, y: x.map((v, i) => 15 + 120 * Math.exp(-v / 8.5) + noise(i)) }, [10, 100, 5]);
+    expect(r.warning).toBeUndefined();
+    expect(r.undetermined).toBeUndefined();
+    const quad = fitCurve(polynomialDef(2), { x: x.map((v) => 2000 + v), y: x.map((v, i) => 3 + 0.5 * v + 0.2 * v * v + noise(i)) }, [0, 0, 0]);
+    expect(quad.undetermined).toBeUndefined();
+  });
+});
+
+describe("start values", () => {
+  const sine = BUILTIN_FUNCTIONS.find((f) => f.id === "sine")!;
+  const damped = BUILTIN_FUNCTIONS.find((f) => f.id === "dampedSine")!;
+  const noise = (i: number) => 0.3 * Math.sin(i * 91.7) * Math.cos(i * 13.1 + 2);
+  const t = Array.from({ length: 400 }, (_, i) => i * 0.5);
+
+  it("sine: the period comes from the spectrum, not from zero crossings that noise multiplies", () => {
+    const y = t.map((v, i) => 0.6 + 0.5 * Math.sin((2 * Math.PI * v) / 40 + 0.5) + noise(i));
+    expect(dominantPeriod(t, y)).toBeCloseTo(40, 0);
+    const g = sine.guess(t, y);
+    expect(g[2]).toBeCloseTo(40, 0);
+    expect(g[1]).toBeCloseTo(0.5, 1);
+    expect(g[3]).toBeCloseTo(0.5, 1);
+    const r = fitCurve(sine, { x: t, y }, g);
+    expect(r.params[2]).toBeCloseTo(40, 0);
+    expect(r.rSquared).toBeGreaterThan(0.7);
+  });
+
+  it("sine: uneven x spacing still finds the period", () => {
+    const keep = t.map((_, i) => i).filter((i) => (i * 7919) % 5 !== 0 && i % 7 !== 3);
+    const x = keep.map((i) => t[i]);
+    const y = keep.map((i) => 0.6 + 0.5 * Math.sin((2 * Math.PI * t[i]) / 40 + 0.5) + noise(i));
+    expect(dominantPeriod(x, y)).toBeCloseTo(40, 0);
+  });
+
+  it("sineAt returns the amplitude and phase of the best sine at a period", () => {
+    const y = t.map((v) => 1 + 2 * Math.sin((2 * Math.PI * v) / 25 - 1));
+    const r = sineAt(t, y, 25);
+    expect(r.y0).toBeCloseTo(1, 8);
+    expect(r.A).toBeCloseTo(2, 8);
+    expect(r.phi).toBeCloseTo(-1, 8);
+  });
+
+  it("damped sine: decay time, period and phase start near the truth and the fit lands on it", () => {
+    const y = t.map((v, i) => 2 * Math.exp(-v / 150) * Math.sin((2 * Math.PI * v) / 40 + 0.5) + 0.25 * noise(i));
+    const g = damped.guess(t, y);
+    expect(g[3]).toBeCloseTo(40, 0);
+    expect(g[2]).toBeGreaterThan(75);
+    expect(g[2]).toBeLessThan(300);
+    const r = fitCurve(damped, { x: t, y }, g);
+    expect(Math.abs(r.params[2] - 150)).toBeLessThan(4 * r.errors[2]);
+    expect(Math.abs(r.params[3] - 40)).toBeLessThan(4 * r.errors[3]);
+    expect(r.params[1]).toBeCloseTo(2, 1);
+  });
+
+  it("dose–response: min, max, the dose at half height and a slope of 1", () => {
+    const def = BUILTIN_FUNCTIONS.find((f) => f.id === "doseResponse")!;
+    const dose = [0.1, 0.316, 1, 3.16, 10, 31.6, 100, 316, 1000, 3160, 10000];
+    const resp = dose.map((d) => 5 + 95 / (1 + Math.pow(32 / d, 1.4)));
+    const g = def.guess(dose, resp);
+    expect(g[0]).toBeCloseTo(5, 0);
+    expect(g[1]).toBeCloseTo(100, 0);
+    expect(g[2]).toBeGreaterThan(20);
+    expect(g[2]).toBeLessThan(50);
+    expect(g[3]).toBe(1);
+    const r = fitCurve(def, { x: dose, y: resp }, g);
+    expect(r.params[2]).toBeCloseTo(32, 4);
+    expect(r.params[3]).toBeCloseTo(1.4, 4);
+    // a falling curve starts with a negative slope
+    expect(def.guess(dose, [...resp].reverse())[3]).toBe(-1);
   });
 });

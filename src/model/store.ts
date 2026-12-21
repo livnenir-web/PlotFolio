@@ -23,10 +23,13 @@ import { recalculateSheet, remapFormulaReferences, sheetRowCount } from "../form
 import { stepPlot, stepPlots, tidyGroups } from "./plotGroups";
 import { moveItems, stepItems } from "../ui/reorder";
 import { dropOrphanBrackets } from "./brackets";
+import { dropOrphanFitLabels } from "../fit/label";
 import { remapGraphRefs, renewPlotIds } from "./figure";
 import { excludeRows, includeRows, type ExcludeResult } from "./exclude";
 import { CANVAS_MARGIN_MM, layoutGraph } from "../graph/layout";
 import { escapeMarkup } from "./markupEscape";
+import { isTextColumn, sharedAxisTitle, textAxisTicks, xErrorColumnOf, yErrorColumnOf } from "./plotSetup";
+import { legendSpotAtCreation } from "../graph/legendPlace";
 import { produce } from "immer";
 
 export interface CellEdit {
@@ -149,6 +152,11 @@ export interface AppState {
    */
   copyToNewGraph: (graphId: string, layerIds: string[], plotIds?: string[]) => string;
   updateGraph: (graphId: string, fn: (g: Graph) => void) => void;
+  /**
+   * Puts the legend of a layer where it covers no data: always for the first plots of a layer (`first`), afterwards
+   * only while it still stands where the app put it. The page is widened for it only with `first`.
+   */
+  settleLegend: (graphId: string, layerId: string, first?: boolean) => void;
   updateLayer: (graphId: string, layerId: string, fn: (l: Layer) => void) => void;
   updateAxis: (graphId: string, layerId: string, axis: "x" | "y" | "y2" | "z", fn: (a: Axis) => void) => void;
   updatePlot: (graphId: string, layerId: string, plotId: string, fn: (p: Plot) => void) => void;
@@ -184,6 +192,8 @@ export interface AppState {
     target: { graphId: string; layerId: string } | null,
     type?: Plot["type"],
     apply?: (p: Plot) => void,
+    /** yErr: the error column chosen for a Y column (null = none); a Y column not named here takes the column marked "Y error" that follows it */
+    opts?: { yErr?: Record<string, string | null> },
   ) => string;
 }
 
@@ -218,6 +228,7 @@ function clone<T>(v: T): T {
 function tidy(g: Graph): void {
   if (g.plotGroups?.length) tidyGroups(g);
   dropOrphanBrackets(g);
+  dropOrphanFitLabels(g);
 }
 
 /** The name of a column as plain text (sheet headers, menus, dialogs): its long name, else its letter. */
@@ -983,6 +994,24 @@ export const useStore = create<AppState>()(
             const l = layerOf(graphOf(p, graphId), layerId);
             l.shapes = (l.shapes ?? []).filter((x) => x.id !== shapeId);
           }),
+        settleLegend: (graphId, layerId, first = false) => {
+          const g = get().project.graphs.find((x) => x.id === graphId);
+          const l = g?.layers.find((x) => x.id === layerId);
+          if (!g || !l) return;
+          const a = l.legend.auto;
+          if (!first && !(a && a.xMm === l.legend.xMm && a.yMm === l.legend.yMm)) return;
+          const spot = legendSpotAtCreation(get().project, l, g.canvas.widthMm);
+          if (!spot) return;
+          if (a && a.xMm === spot.xMm && a.yMm === spot.yMm && l.legend.xMm === spot.xMm && l.legend.yMm === spot.yMm && !(first && spot.canvasWidthMm)) return;
+          mutate((p) => {
+            const gg = graphOf(p, graphId);
+            const ll = layerOf(gg, layerId);
+            ll.legend.xMm = spot.xMm;
+            ll.legend.yMm = spot.yMm;
+            ll.legend.auto = { xMm: spot.xMm, yMm: spot.yMm };
+            if (first && spot.canvasWidthMm) gg.canvas.widthMm = spot.canvasWidthMm;
+          });
+        },
         // one undo step, also when a layer is made for the plot
         addPlot: (graphId, layerIdIn, type, source, name, apply) => oneUndoStep(() => {
           const state = get();
@@ -1034,12 +1063,13 @@ export const useStore = create<AppState>()(
             l.plots.push(plot);
             l.nextColorIndex++;
           });
+          get().settleLegend(graphId, layerId);
           get().openTab({ kind: "graph", id: graphId });
           get().setSelection({ kind: "plot", graphId, layerId, plotId });
           return plotId;
         }),
         // one undo step: the new graph or layer and every plot in it
-        plotColumns: (sheetId, yColIds, xColId, target, type = "scatter", apply) => oneUndoStep(() => {
+        plotColumns: (sheetId, yColIds, xColId, target, type = "scatter", apply, opts) => oneUndoStep(() => {
           const state = get();
           const d = state.project.defaults;
           const sheet = state.project.sheets.find((s) => s.id === sheetId);
@@ -1052,23 +1082,32 @@ export const useStore = create<AppState>()(
           } else if (!layerId || layerId === "new") {
             layerId = get().addLayer(graphId);
           }
+          // the error column of a Y column: the one chosen in the dialog, else the column marked "Y error" after it
+          const yErrOf = (yId: string): string | null => {
+            if (opts?.yErr && yId in opts.yErr) return opts.yErr[yId] || null;
+            const i = sheet.columns.findIndex((c) => c.id === yId);
+            return i >= 0 ? yErrorColumnOf(sheet, i) : null;
+          };
           if (type === "heatmap" || type === "contour" || type === "surface3d" || type === "scatter3d" || type === "bar" || type === "box") {
-            for (const yId of yColIds) get().addPlot(graphId, layerId!, type, { sheetId, xColId, yColId: yId }, undefined, apply);
+            for (const yId of yColIds) get().addPlot(graphId, layerId!, type, { sheetId, xColId, yColId: yId, ...(type === "bar" && yErrOf(yId) ? { yErrColId: yErrOf(yId) } : {}) }, undefined, apply);
             return graphId;
           }
+          let wasEmpty = false;
           mutate((p) => {
             const g = graphOf(p, graphId!);
             const l = layerId ? layerOf(g, layerId) : g.layers[0];
             const xCol = xColId ? sheet.columns.find((c) => c.id === xColId) : undefined;
             const xIdx = xCol ? sheet.columns.indexOf(xCol) : -1;
+            // an X column of text (names, dates kept as text): the points stand at their rows and the axis shows the text
+            const textX = type !== "histogram" && !!xCol && isTextColumn(xCol);
+            const xErrColId = type === "histogram" || textX ? null : xErrorColumnOf(sheet, xColId);
+            wasEmpty = l.plots.length === 0;
             for (const yId of yColIds) {
               const yIdx = sheet.columns.findIndex((c) => c.id === yId);
               if (yIdx < 0) continue;
               const yCol = sheet.columns[yIdx];
-              // yErr: the next column if designated yErr
-              const next = sheet.columns[yIdx + 1];
-              const yErrColId = next && next.designation === "yErr" ? next.id : null;
-              const plot = newPlot(d, l, { sheetId, xColId: xColId, yColId: yId, yErrColId }, columnPlotName(yCol, yIdx), type);
+              const yErrColId = type === "histogram" ? null : yErrOf(yId);
+              const plot = newPlot(d, l, { sheetId, xColId: textX ? null : xColId, yColId: yId, yErrColId, ...(xErrColId ? { xErrColId } : {}) }, columnPlotName(yCol, yIdx), type);
               apply?.(plot);
               l.plots.push(plot);
               l.nextColorIndex++;
@@ -1081,11 +1120,23 @@ export const useStore = create<AppState>()(
                   if (plot.histogram?.display === "cdf") Object.assign(l.legend, { xMm: Math.round(l.frame.wMm * 0.5), yMm: Math.round((l.frame.hMm - 2.5 - 3.4 * yColIds.length) * 2) / 2 });
                 } else {
                   if (xCol) l.axes.x.title = axisTitleFor(xCol, xIdx);
-                  l.axes.y.title = axisTitleFor(yCol, yIdx);
+                  if (textX && xCol) {
+                    l.axes.x.customTicks = textAxisTicks(xCol, l.frame.wMm, l.axes.x.tickLabelStyle.sizePt);
+                    l.axes.x.customTicksMode = "replace";
+                  }
+                  // several columns share the axis: it is titled by what they have in common, the names are in the legend
+                  const shared = sharedAxisTitle(yColIds.map((id) => sheet.columns.find((c) => c.id === id)).filter((c): c is Column => !!c));
+                  l.axes.y.title = shared ?? axisTitleFor(yCol, yIdx);
                 }
               }
             }
           });
+          // a new layer's legend goes where it covers no data; later it follows only while the user has not moved it
+          {
+            const g = get().project.graphs.find((x) => x.id === graphId);
+            const l = g?.layers.find((x) => x.id === layerId) ?? g?.layers[0];
+            if (l && !(wasEmpty && l.plots[0]?.histogram?.display === "cdf")) get().settleLegend(graphId!, l.id, wasEmpty);
+          }
           get().openTab({ kind: "graph", id: graphId });
           get().setSelection({ kind: "layer", graphId, layerId: layerId! });
           return graphId;

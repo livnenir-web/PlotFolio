@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { groupColumns } from "../model/plotSetup";
 import { markupToPlain } from "../graph/textMarkup";
 import { Dialog } from "../ui/Dialog";
 import { CheckField, Row, Segmented, SelectField } from "../ui/Fields";
@@ -101,7 +102,7 @@ export function CompareDialog({ init }: { init: CompareInit }) {
     if (!sh) return [];
     const fromInit = (init.colIds ?? []).filter((id) => sh.columns.some((c) => c.id === id && enough(c.values)));
     if (fromInit.length >= 2) return fromInit;
-    return sh.columns.filter((c) => c.designation === "Y" && enough(c.values)).map((c) => c.id);
+    return groupColumns(sh).filter((c) => enough(c.values)).map((c) => c.id);
   });
   const cols = useMemo(() => candidates.filter((c) => picked.includes(c.key)), [candidates, picked]);
   const [test, setTest] = useState<Test>(() => init.test ?? (fromGraph && cols.length >= 2 && cols.every((c) => c.type === "histogram") ? "ks" : picked.length > 2 ? "anova" : "t"));
@@ -278,7 +279,7 @@ export function CompareDialog({ init }: { init: CompareInit }) {
               onChange={(v) => {
                 setSheetId(v);
                 const sh = project.sheets.find((s) => s.id === v);
-                setPicked(sh ? sh.columns.filter((c) => c.designation === "Y" && enough(c.values)).map((c) => c.id) : []);
+                setPicked(sh ? groupColumns(sh).filter((c) => enough(c.values)).map((c) => c.id) : []);
               }}
               style={{ width: "100%", marginBottom: 6 }}
             />
@@ -287,7 +288,7 @@ export function CompareDialog({ init }: { init: CompareInit }) {
           <div style={{ border: "1px solid var(--border)", borderRadius: 3, padding: 4, maxHeight: 250, overflow: "auto" }}>
             {candidates.map((c) => (
               <label key={c.key} className="check" style={{ padding: "2px 4px" }}>
-                <input type="checkbox" checked={picked.includes(c.key)} onChange={(e) => setPicked(e.target.checked ? [...picked, c.key] : picked.filter((id) => id !== c.key))} />
+                <input type="checkbox" checked={picked.includes(c.key)} onChange={(e) => setPicked(e.target.checked ? candidates.map((x) => x.key).filter((k) => k === c.key || picked.includes(k)) : picked.filter((id) => id !== c.key))} />
                 {fromGraph && <span style={{ width: 9, height: 9, borderRadius: 2, background: c.color, flex: "none" }} />}
                 <span>{fromGraph || !sheet ? (c.label ?? c.name) : `${columnLetter(sheet.columns.findIndex((x) => x.id === c.colId))}${sheet.columns.find((x) => x.id === c.colId)?.longName ? ` — ${c.name}` : ""}`}</span>
               </label>

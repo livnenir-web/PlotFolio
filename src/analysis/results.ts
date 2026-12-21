@@ -1,3 +1,4 @@
+import { commonWords } from "../model/plotSetup";
 // Small helpers shared by the commands that write their results as new columns beside the data.
 
 import type { CellValue, Column } from "../model/types";
@@ -13,6 +14,9 @@ export function sameNumbers(cells: CellValue[], values: number[]): boolean {
 
 /** What an average is "of" in a column title: the names of up to three curves, or their number. */
 export function averageNames(names: string[]): string {
+  // replicates named alike ("Rep 1", "Rep 2", "Rep 3") are called by what they share: a short name for the legend
+  const shared = names.length >= 3 ? commonWords(names) : "";
+  if (shared) return `${shared} (n = ${names.length})`;
   if (names.length <= 3 && names.every((n) => n.trim())) return names.length === 2 ? `${names[0]} and ${names[1]}` : names.join(", ");
   return `${names.length} curves`;
 }

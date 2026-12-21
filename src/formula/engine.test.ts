@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { DELETED_REF_ERROR, buildNameMap, evaluateFormula, recalculateSheet, remapFormulaReferences, rewriteFormulaRefs } from "./engine";
+import { DELETED_REF, DELETED_REF_ERROR, NOT_A_VALUE_ERROR, buildNameMap, evaluateFormula, recalculateSheet, referencedColumnIndices, remapFormulaReferences, rewriteFormulaRefs } from "./engine";
 import { newColumn, newSheet } from "../model/defaults";
-import type { Sheet } from "../model/types";
+import type { Column, Sheet } from "../model/types";
 
 function sheetWith(values: Record<string, (number | string | null)[]>, longNames: string[] = []): Sheet {
   const s = newSheet("t");
@@ -162,5 +162,71 @@ describe("formula references when columns move", () => {
     change(s, (c) => [c[0], copy, ...c.slice(1)]);
     expect(s.columns[3].formula).toBe("C*2");
     expect(s.columns[3].values).toEqual([4]);
+  });
+});
+
+describe("names in any alphabet, ln, if, cumsum, diff (B-0011)", () => {
+  const named = (name: string, values: (number | null)[]): Column => ({ ...newColumn("Y"), longName: name, values });
+  const cols = () => [named("Temperature", [1, 2, null, 4]), named("λ_max", [480, 490, 500, 510]), named("Δρ", [1e-12, 2e-12, 3e-12, 4e-12]), named("Größe", [0.5, -1, 2, 3]), named("температура", [1, 2, 3, 4])];
+
+  it("reads columns whose names have Greek, accented or Cyrillic letters", () => {
+    expect(evaluateFormula("λ_max+1", cols(), 4)).toEqual({ values: [481, 491, 501, 511], error: undefined });
+    expect(evaluateFormula("Δρ*1e12", cols(), 4).values.map((v) => Math.round(v as number))).toEqual([1, 2, 3, 4]);
+    expect(evaluateFormula("Größe*2", cols(), 4).values).toEqual([1, -2, 4, 6]);
+    expect(evaluateFormula("температура + λ_max", cols(), 4).values).toEqual([481, 492, 503, 514]);
+    expect(evaluateFormula("mean(λ_max)", cols(), 4).values).toEqual([495, 495, 495, 495]);
+    expect([...referencedColumnIndices("Größe*2 + Δρ", buildNameMap(cols()))].sort()).toEqual([2, 3]);
+  });
+
+  it("keeps such references on their columns when columns move", () => {
+    const before = cols();
+    const f = { ...newColumn("Y"), formula: "λ_max + Größe" };
+    const all = [...before, f];
+    const after = [all[1], all[0], ...all.slice(2)].map((c) => ({ ...c }));
+    remapFormulaReferences(all, after);
+    expect(after[5].formula).toBe("λ_max + Größe");
+    const gone = all.filter((_, i) => i !== 1).map((c) => ({ ...c }));
+    remapFormulaReferences(all, gone);
+    expect(gone[4].formula).toBe(`${DELETED_REF} + Größe`);
+  });
+
+  it("has ln and if", () => {
+    expect(evaluateFormula("ln(A)", cols(), 4).values).toEqual([0, Math.log(2), null, Math.log(4)]);
+    expect(evaluateFormula("if(A>1, 10, -10)", cols(), 4)).toEqual({ values: [-10, 10, -10, 10], error: undefined });
+    expect(evaluateFormula("if(A, A*2, 0)", cols(), 4).values).toEqual([2, 4, null, 8]);
+    expect(evaluateFormula('if(Größe<0, "neg", "pos")', cols(), 4).values).toEqual(["pos", "neg", "pos", "pos"]);
+  });
+
+  it("cumsum is a running sum down the column; empty cells stay empty and are passed over", () => {
+    expect(evaluateFormula("cumsum(A)", cols(), 4)).toEqual({ values: [1, 3, null, 7], error: undefined });
+    expect(evaluateFormula("cumsum(B*2) + 1", cols(), 4).values).toEqual([961, 1941, 2941, 3961]);
+    expect(evaluateFormula("cumsum(i)", cols(), 4).values).toEqual([1, 3, 6, 10]);
+    expect(evaluateFormula("cumsum(A)/sum(A)", cols(), 4).values).toEqual([1 / 7, 3 / 7, null, 1]);
+  });
+
+  it("diff is the change since the row above, with the first row empty", () => {
+    expect(evaluateFormula("diff(B)", cols(), 4)).toEqual({ values: [null, 10, 10, 10], error: undefined });
+    expect(evaluateFormula("diff(A)", cols(), 4).values).toEqual([null, 1, null, null]);
+    expect(evaluateFormula("cumsum(diff(B))", cols(), 4).values).toEqual([null, 10, 20, 30]);
+    expect(evaluateFormula("diff(B)/diff(E)", cols(), 4).values).toEqual([null, 10, 10, 10]);
+  });
+
+  it("says in plain words when a formula does not give one value per row", () => {
+    const r = evaluateFormula("[A, B]", cols(), 4);
+    expect(r.values).toEqual([null, null, null, null]);
+    expect(r.error).toBe(NOT_A_VALUE_ERROR);
+    expect(evaluateFormula("range(1, A)", cols(), 4).error).toBe(NOT_A_VALUE_ERROR);
+    // a complex result leaves its cell empty, as before, without a message
+    expect(evaluateFormula("sqrt(D)", cols(), 4)).toEqual({ values: [Math.sqrt(0.5), null, Math.sqrt(2), Math.sqrt(3)], error: undefined });
+  });
+
+  it("recalculates a cumsum column when its source changes", () => {
+    const sheet = { id: "s", name: "s", columns: [named("x", [1, 2, 3]), { ...newColumn("Y"), formula: "cumsum(A)" }] };
+    recalculateSheet(sheet);
+    expect(sheet.columns[1].values).toEqual([1, 3, 6]);
+    sheet.columns[0].values[0] = 10;
+    recalculateSheet(sheet, new Set([0]));
+    expect(sheet.columns[1].values).toEqual([10, 12, 15]);
+    expect(sheet.columns[1].formulaError).toBeUndefined();
   });
 });

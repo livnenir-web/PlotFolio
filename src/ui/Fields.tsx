@@ -125,6 +125,17 @@ export function Row({ label, children, title, wrap }: { label: ReactNode; childr
 }
 
 /**
+ * Unfold a section of the panel this component sits in, by its id (its title when it has no id): for a header
+ * button whose result shows inside the section, such as Add break.
+ */
+export function useOpenSection(): (sectionId: string) => void {
+  const panel = useContext(PanelContext);
+  return (sectionId) => {
+    if (panel?.tab) useInspectorSections.getState().setOpen(`${panel.kind}/${panel.tab}`, sectionId);
+  };
+}
+
+/**
  * A titled block of controls. Inside an InspectorPanel it is a collapsible section (give it an `id` when the title
  * changes with the selection); `right` holds a control shown in the header, such as an Add button.
  */
@@ -349,6 +360,8 @@ export function readNumberText(text: string, badInput = false): { kind: "number"
  * Number input that applies every keystroke (history paused; the whole edit is one undo step). When the edit ends it
  * shows what is stored, so a value the owner clamped or refused (a tick count of 1, an opacity of 150 %) never stays
  * on screen as if it had been applied.
+ * `min` / `max` are limits the field keeps: a number outside them is not applied while it is typed (a width of 0 or
+ * −50 never reaches the owner), and when the edit ends the nearest limit is applied in its place.
  */
 export function NumberField(props: NumberFieldProps) {
   const { value, step, min, max, style, disabled, placeholder } = props;
@@ -361,6 +374,9 @@ export function NumberField(props: NumberFieldProps) {
   const bad = useRef(false);
   const edit = useRef<FieldEdit<number | null> | null>(null);
   const focused = useRef(false);
+  const current = useRef(value);
+  current.current = value;
+  const inRange = (n: number) => (min === undefined || n >= min) && (max === undefined || n <= max);
   // bumped when an edit ends, so the field then shows the stored value even if it did not change
   const [sync, setSync] = useState(0);
   useEffect(() => {
@@ -384,6 +400,11 @@ export function NumberField(props: NumberFieldProps) {
           setV(fmt(e.start));
           return false;
         }
+        // a number beyond a limit was held back while typing: the limit itself is what gets applied
+        if (e.typed && !inRange(r.n)) {
+          const limit = min !== undefined && r.n < min ? min : max!;
+          if (limit !== current.current) e.commit(limit);
+        }
       },
     };
     edit.current = e;
@@ -401,7 +422,7 @@ export function NumberField(props: NumberFieldProps) {
     bad.current = badInput;
     setV(next);
     const r = readNumberText(next, badInput);
-    if (r.kind === "number" && r.n !== value) e.commit(r.n);
+    if (r.kind === "number" && r.n !== value && inRange(r.n)) e.commit(r.n);
   };
   const commit = () => {
     focused.current = false;

@@ -26,5 +26,7 @@ export function sheetToCsv(sheet: Sheet, delim = ","): string {
 }
 
 export async function exportSheetCsv(sheet: Sheet): Promise<void> {
-  await saveTextAs(sheetToCsv(sheet), [{ name: "CSV", extensions: ["csv"] }], `${sheet.name}.csv`);
+  // the byte-order mark tells Excel the file is UTF-8 (Δ, µ, ° would otherwise come out as two wrong letters);
+  // PlotFolio's own import drops it (`parseDelimited`)
+  await saveTextAs("\uFEFF" + sheetToCsv(sheet), [{ name: "CSV", extensions: ["csv"] }], `${sheet.name}.csv`);
 }
