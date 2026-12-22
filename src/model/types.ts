@@ -21,6 +21,11 @@ export interface Column {
    * each excluded value sits here on its own row. See src/model/exclude.ts.
    */
   excludedFrom?: string;
+  /**
+   * Set on a column that "Split by" made from a long-format table (the id of the text column it was split by):
+   * such a column is a result, so it is not proposed as the data of the next split. See src/model/splitBy.ts.
+   */
+  splitOf?: string;
 }
 
 export interface Sheet {
@@ -750,6 +755,8 @@ export interface Graph {
 
 export interface GraphDefaults {
   canvasWidthMm: number;
+  /** the three "Journal width" buttons of the canvas inspector, in mm (missing = 85, 120, 175) */
+  journalWidthsMm?: [number, number, number];
   frame: LayerFrame;
   axisTitle: TextStyle;
   tickLabel: TextStyle;

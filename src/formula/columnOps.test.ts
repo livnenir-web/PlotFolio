@@ -47,4 +47,19 @@ describe("column commands keep formulas on their columns", () => {
     expect(sheet(id).columns[0].formula).toBe("D+B");
     expect(sheet(id).columns[0].values).toEqual([4, 6]);
   });
+
+  it("Rename a column that a formula reads by name", () => {
+    const id = setup("A*10");
+    st().updateColumn(id, sheet(id).columns[0].id, { longName: "Temperature" });
+    st().updateColumn(id, sheet(id).columns[2].id, { formula: "Temperature/10 + B" });
+    expect(sheet(id).columns[2].values).toEqual([3.1, 4.2]);
+    st().updateColumn(id, sheet(id).columns[0].id, { longName: "T" });
+    expect(sheet(id).columns[2].formula).toBe("T/10 + B");
+    expect(sheet(id).columns[2].formulaError).toBeUndefined();
+    expect(sheet(id).columns[2].values).toEqual([3.1, 4.2]);
+    // a name a formula cannot use: the letter takes its place
+    st().updateColumn(id, sheet(id).columns[0].id, { longName: "Bath temperature" });
+    expect(sheet(id).columns[2].formula).toBe("A/10 + B");
+    expect(sheet(id).columns[2].values).toEqual([3.1, 4.2]);
+  });
 });

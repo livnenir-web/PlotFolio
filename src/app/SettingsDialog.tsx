@@ -3,6 +3,7 @@ import { ColorInput, FontFields, Group, NumberField, RangeInput, Row, Segmented,
 import { PALETTES, paletteIdOf } from "../model/palettes";
 import { useDialogs } from "./dialogs";
 import { useStore } from "../model/store";
+import { JOURNAL_WIDTHS_MM } from "../graph/journalWidth";
 import { MAX_CANVAS_MM, MAX_EXPORT_DPI, MIN_EXPORT_DPI, defaultGraphDefaults } from "../model/defaults";
 import { ACCENTS, useAppearance, type AppearanceMode } from "./appearance";
 import type { GraphDefaults } from "../model/types";
@@ -43,6 +44,23 @@ export function SettingsDialog() {
             <Row label="Canvas width">
               <NumberField value={d.canvasWidthMm} min={10} max={MAX_CANVAS_MM} onCommit={(v) => upd((x) => void (x.canvasWidthMm = v))} style={{ width: 70 }} />
               <span className="hint">mm</span>
+            </Row>
+            <Row label="Journal widths" title="The three Journal width buttons of a figure's Canvas section, in mm: one column, one and a half, two columns. Set them to your journal's figure widths.">
+              {[0, 1, 2].map((i) => (
+                <NumberField
+                  key={i}
+                  value={(d.journalWidthsMm ?? JOURNAL_WIDTHS_MM)[i]}
+                  min={10}
+                  max={MAX_CANVAS_MM}
+                  onCommit={(v) =>
+                    upd((x) => {
+                      const w: [number, number, number] = [...(x.journalWidthsMm ?? JOURNAL_WIDTHS_MM)];
+                      w[i] = v;
+                      x.journalWidthsMm = w;
+                    })
+                  }
+                />
+              ))}
             </Row>
             <Row label="Figure size" title="Width and height of the data area of a new layer, in mm (ticks and labels sit outside it)">
               <NumberField value={d.frame.wMm} min={5} max={MAX_CANVAS_MM} onCommit={(v) => upd((x) => void (x.frame.wMm = v))} />

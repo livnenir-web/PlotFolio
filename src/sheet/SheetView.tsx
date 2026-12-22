@@ -113,12 +113,24 @@ export const sheetSelectionRef: { sheetId: string | null; cols: number[]; cell: 
 export function formatCell(v: CellValue | undefined): string {
   if (v === null || v === undefined) return "";
   if (typeof v === "number") {
-    if (Number.isInteger(v)) return String(v);
     const a = Math.abs(v);
-    if (a !== 0 && (a < 1e-4 || a >= 1e9)) return v.toExponential(5).replace(/\.?0+e/, "e");
+    // whole numbers too once they are longer than a cell shows: 3400000000000000 is cut to its zeros, 3.4e+15 is not
+    if (Number.isInteger(v) && a < 1e12) return String(v);
+    if (a !== 0 && (a < 1e-4 || a >= 1e9)) return v.toExponential(9).replace(/\.?0+e/, "e");
     return String(Number(v.toPrecision(10)));
   }
   return v;
+}
+
+/** A selection made in the column of row numbers selects those rows as rows (so Delete and the menu act on all of them). */
+function withRowsOfNumbers(sel: GridSelection): GridSelection {
+  const cur = sel.current;
+  if (!cur) return sel;
+  const ranges = [cur.range, ...cur.rangeStack];
+  if (!ranges.every((r) => r.x === 0 && r.width === 1)) return sel;
+  let rows = CompactSelection.empty();
+  for (const r of ranges) rows = rows.add([r.y, r.y + r.height]);
+  return { ...sel, rows };
 }
 
 function headerTitle(col: Column, idx: number): string {
@@ -329,7 +341,9 @@ export function SheetView({ sheet }: { sheet: Sheet }) {
   );
 
   const onGridSelectionChange = useCallback(
-    (sel: GridSelection) => {
+    (picked: GridSelection) => {
+      // the row numbers are the first column of the grid: a selection made there (click, Shift-click, drag) selects whole rows
+      const sel = withRowsOfNumbers(picked);
       setGridSel(sel);
       const cols = sel.columns.toArray().map((c) => c - 1).filter((c) => c >= 0);
       let cell: [number, number] | null = null;
@@ -471,7 +485,10 @@ export function SheetView({ sheet }: { sheet: Sheet }) {
       const items: MenuItem[] = [];
       if (col >= 1) items.push(...columnMenu(col - 1), { type: "sep" });
       if (dataRow >= 0) {
-        const selRows = gridSel.rows.toArray().map((r) => r - HDR).filter((r) => r >= 0);
+        // every row the selection touches (selected rows, or a block of cells), when the click is on one of them
+        const touched = new Set(gridSel.rows.toArray());
+        if (gridSel.current) for (const r of [gridSel.current.range, ...gridSel.current.rangeStack]) for (let y = r.y; y < r.y + r.height; y++) touched.add(y);
+        const selRows = touched.has(row) ? [...touched].map((r) => r - HDR).filter((r) => r >= 0 && r < rowCount).sort((a, b) => a - b) : [];
         const rows = selRows.length ? selRows : [dataRow];
         items.push(
           { label: "Insert row above", onSelect: () => state.insertRows(sheet.id, dataRow, 1) },
@@ -480,7 +497,7 @@ export function SheetView({ sheet }: { sheet: Sheet }) {
       }
       openMenu({ clientX: e.bounds.x + e.localEventX, clientY: e.bounds.y + e.localEventY }, items);
     },
-    [columnMenu, gridSel, openMenu, sheet.id, st],
+    [columnMenu, gridSel, openMenu, sheet.id, st, rowCount],
   );
 
   const onColumnResize = useCallback(

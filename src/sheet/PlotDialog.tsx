@@ -13,7 +13,9 @@ import { PlotKindIcon } from "./PlotKindIcon";
 import { previewGraph } from "./plotPreview";
 import { layoutGraph } from "../graph/layout";
 import { GraphSvg } from "../graph/render/GraphSvg";
-import { defaultYColumns, groupColumns, inSheetOrder, isTextColumn, yErrorColumnOf } from "../model/plotSetup";
+import { defaultYColumns, groupColumns, hasNumbers, inSheetOrder, isTextColumn, yErrorColumnOf } from "../model/plotSetup";
+import { hasRepeatedX, splitCandidates, splitDefaults, splitTable, splitValues } from "../model/splitBy";
+import { splitTitles } from "../model/store";
 
 export function PlotDialog({ sheetId }: { sheetId: string }) {
   const close = () => useDialogs.getState().setPlotDialog(null);
@@ -21,32 +23,46 @@ export function PlotDialog({ sheetId }: { sheetId: string }) {
   const graphs = useStore((s) => s.project.graphs);
   const activeTab = useStore((s) => s.ui.activeTab);
 
+  // a long-format sheet (a text column of conditions that repeat) opens split by that column, unless columns were picked in the sheet
+  const longFormat = useMemo(() => {
+    if (!sheet) return null;
+    const sel = sheetSelectionRef.sheetId === sheetId ? sheetSelectionRef.cols : [];
+    return sel.length ? null : splitDefaults(sheet);
+  }, [sheet, sheetId]);
+
   const initialY = useMemo(() => {
     if (!sheet) return [];
+    if (longFormat) return longFormat.yIds;
     const sel = sheetSelectionRef.sheetId === sheetId ? sheetSelectionRef.cols : [];
     const fromSel = sel.filter((i) => sheet.columns[i] && sheet.columns[i].designation !== "X" && sheet.columns[i].designation !== "yErr" && sheet.columns[i].designation !== "xErr" && sheet.columns[i].designation !== "label");
     if (fromSel.length) return fromSel.map((i) => sheet.columns[i].id);
     return defaultYColumns(sheet);
-  }, [sheet, sheetId]);
+  }, [sheet, sheetId, longFormat]);
 
   // histograms, boxes and the like take no X: every column of values is a group, also the one imported as "X"
   const initialGroups = useMemo(() => {
     if (!sheet) return [];
+    if (longFormat) return longFormat.yIds;
     const sel = sheetSelectionRef.sheetId === sheetId ? sheetSelectionRef.cols : [];
     const fromSel = sel.filter((i) => sheet.columns[i] && !["yErr", "xErr", "label"].includes(sheet.columns[i].designation));
     if (fromSel.length) return fromSel.map((i) => sheet.columns[i].id);
     return groupColumns(sheet).map((c) => c.id);
-  }, [sheet, sheetId]);
+  }, [sheet, sheetId, longFormat]);
 
   const initialX = useMemo(() => {
     if (!sheet) return "";
+    if (longFormat) return longFormat.xId;
     const sel = sheetSelectionRef.sheetId === sheetId ? sheetSelectionRef.cols : [];
     const firstY = sel.length ? Math.min(...sel) : sheet.columns.length;
-    for (let i = firstY; i >= 0; i--) if (sheet.columns[i]?.designation === "X" || sheet.columns[i]?.designation === "label") return sheet.columns[i].id;
-    const x = sheet.columns.find((c) => c.designation === "X")?.id ?? "";
+    let x = sheet.columns.find((c) => c.designation === "X")?.id ?? "";
+    for (let i = firstY; i >= 0; i--)
+      if (sheet.columns[i]?.designation === "X" || sheet.columns[i]?.designation === "label") {
+        x = sheet.columns[i].id;
+        break;
+      }
     // the only column of a sheet is plotted against the row number, not against itself
     return initialY.includes(x) ? "" : x;
-  }, [sheet, sheetId, initialY]);
+  }, [sheet, sheetId, initialY, longFormat]);
 
   const [xyIds, setXyIds] = useState<string[]>(initialY);
   const [groupIds, setGroupIds] = useState<string[]>(initialGroups);
@@ -56,6 +72,8 @@ export function PlotDialog({ sheetId }: { sheetId: string }) {
   const [zId, setZId] = useState<string>("");
   const [layoutMode, setLayoutMode] = useState<"block" | "xyz">("block");
   const [kindId, setKindId] = useState("scatter");
+  const [splitId, setSplitId] = useState<string>(longFormat?.byId ?? "");
+  const [repeats, setRepeats] = useState<"mean" | "points">("mean");
   const kind = plotKind(kindId);
   const type = kind.type;
   const groupKind = type === "histogram" || type === "box";
@@ -67,9 +85,42 @@ export function PlotDialog({ sheetId }: { sheetId: string }) {
     const i = sheet ? sheet.columns.findIndex((c) => c.id === yId) : -1;
     return (sheet && i >= 0 ? yErrorColumnOf(sheet, i, true) : null) ?? "";
   };
+  // columns in other units than the first ticked one: offered on a right Y axis (two quantities, two axes)
+  const xyKind = type === "scatter" || type === "line" || type === "lineScatter";
+  const unitGroups = useMemo(() => {
+    if (!sheet || !xyKind) return [];
+    const by = new Map<string, string[]>();
+    for (const id of yIds) {
+      const c = sheet.columns.find((x) => x.id === id);
+      if (!c) continue;
+      const u = c.units.trim();
+      by.set(u, [...(by.get(u) ?? []), id]);
+    }
+    return [...by.entries()].map(([units, ids]) => ({ units, ids }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sheet, xyKind, yIds.join(",")]);
+  // "auto": two quantities with units go on two axes; the user sees it in the preview and can choose otherwise
+  const [rightChoice, setRightChoice] = useState<string | null>(null);
+  const unitKey = (g: { units: string }) => "u:" + g.units;
+  const rightUnits = unitGroups.length < 2 ? "" : rightChoice !== null && (rightChoice === "" || unitGroups.slice(1).some((g) => unitKey(g) === rightChoice)) ? rightChoice : unitGroups.length === 2 && unitGroups.every((g) => g.units) ? unitKey(unitGroups[1]) : "";
+  const rightAxis = unitGroups.length >= 2 && rightUnits !== "" ? (unitGroups.find((g, i) => i > 0 && unitKey(g) === rightUnits)?.ids ?? []) : [];
+  const rightKey = rightAxis.join(",");
   const yErr = withErrors ? Object.fromEntries(yIds.map((id) => [id, errOf(id) || null])) : undefined;
   const yErrKey = JSON.stringify(yErr ?? null);
   const project = useStore((s) => s.project);
+  // split by a text column: the groups become columns of a copy of the sheet for the preview, of the sheet itself on Plot
+  const canSplit = type === "scatter" || type === "line" || type === "lineScatter" || type === "bar" || type === "histogram" || type === "box";
+  const splitOn = canSplit && !!splitId;
+  const splitX = groupKind ? null : xId || null;
+  const yKey = yIds.join(",");
+  const split = useMemo(() => {
+    if (!sheet || !splitOn) return null;
+    const made = splitTable(sheet, { byId: splitId, xId: splitX, yIds, repeats });
+    if (!made || !made.plots.length) return null;
+    const withCols = { ...sheet, columns: [...sheet.columns, ...made.columns] };
+    return { made, sheet: withCols, project: { ...project, sheets: project.sheets.map((s) => (s.id === sheet.id ? withCols : s)) } };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project, sheet, splitOn, splitId, splitX, yKey, repeats]);
   const [target, setTarget] = useState<string>(activeTab?.kind === "graph" ? activeTab.id : "new");
   const targetGraph = graphs.find((g) => g.id === target);
   const [layerId, setLayerId] = useState<string>("new");
@@ -78,21 +129,40 @@ export function PlotDialog({ sheetId }: { sheetId: string }) {
   const preview = useMemo(() => {
     if (!sheet) return null;
     try {
-      const g = previewGraph(project, sheet, { kind, yIds, xId: xId || null, zId: zId || null, matrixMode: layoutMode, yErr });
+      if (splitOn) {
+        if (!split) return null;
+        const p = split.made.plots;
+        const g = previewGraph(split.project, split.sheet, {
+          kind,
+          yIds: p.map((x) => x.yColId),
+          xId: null,
+          zId: null,
+          matrixMode: layoutMode,
+          yErr: Object.fromEntries(p.map((x) => [x.yColId, x.yErrColId])),
+          xOf: Object.fromEntries(p.map((x) => [x.yColId, x.xColId])),
+          names: Object.fromEntries(p.map((x) => [x.yColId, x.name])),
+          titles: splitTitles(sheet, { xId: splitX, yIds }, type),
+        });
+        return g ? layoutGraph(split.project, g) : null;
+      }
+      const g = previewGraph(project, sheet, { kind, yIds, xId: xId || null, zId: zId || null, matrixMode: layoutMode, yErr, rightAxis });
       return g ? layoutGraph(project, g) : null;
     } catch {
       return null;
     }
     // yErr is rebuilt on every render: its text stands in for it
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project, sheet, kind, yIds, xId, zId, layoutMode, yErrKey]);
+  }, [project, sheet, kind, yIds, xId, zId, layoutMode, yErrKey, splitOn, split, rightKey]);
 
   if (!sheet) return null;
   const matrix = isMatrixType(type);
   const xyz = matrix && layoutMode === "xyz";
   const needsZ = xyz || type === "scatter3d";
   const noXy = type === "histogram" || type === "box";
-  const ready = matrix && !xyz ? true : needsZ ? yIds.length === 1 && !!zId : yIds.length > 0;
+  const ready = splitOn ? !!split : matrix && !xyz ? true : needsZ ? yIds.length === 1 && !!zId : yIds.length > 0;
+  const splitCols = canSplit ? splitCandidates(sheet) : [];
+  const splitCol = splitOn ? sheet.columns.find((c) => c.id === splitId) : undefined;
+  const splitRepeats = splitOn && !!splitX && hasRepeatedX(sheet, splitId, splitX);
 
   const doPlot = () => {
     if (!ready) return;
@@ -100,13 +170,14 @@ export function PlotDialog({ sheetId }: { sheetId: string }) {
     // the new graph and its plots are one undo step
     oneUndoStep(() => {
       const st = useStore.getState();
-      if (matrix || type === "scatter3d") {
+      if (splitOn) st.plotSplit(sheetId, { byId: splitId, xId: splitX, yIds, repeats }, t, type, kind.apply);
+      else if (matrix || type === "scatter3d") {
         const graphId = t?.graphId ?? st.addGraph();
         const lid = t?.layerId ?? useStore.getState().project.graphs.find((g) => g.id === graphId)?.layers[0].id ?? "new";
         const src: PlotSource = { sheetId, xColId: xId || null, yColId: yIds[0] ?? "", zColId: zId || null };
         if (matrix) src.matrix = { ...defaultMatrixSource(sheet), mode: layoutMode, zColId: zId || null };
         useStore.getState().addPlot(graphId, lid, type, src, undefined, kind.apply);
-      } else st.plotColumns(sheetId, yIds, noXy ? null : xId || null, t, type, kind.apply, yErr ? { yErr } : undefined);
+      } else st.plotColumns(sheetId, yIds, noXy ? null : xId || null, t, type, kind.apply, yErr || rightAxis.length ? { yErr, rightAxis } : undefined);
     });
     close();
   };
@@ -117,6 +188,7 @@ export function PlotDialog({ sheetId }: { sheetId: string }) {
     return `${columnLetter(i)}${d ? ` (${d})` : ""}${c.longName ? ` — ${c.longName}` : ""}`;
   };
   const colOpts = sheet.columns.map((c, i) => ({ value: c.id, label: colLabel(i) }));
+  const numeric = new Set(sheet.columns.filter(hasNumbers).map((c) => c.id));
   const xCol = sheet.columns.find((c) => c.id === xId);
   const textXNote = (type === "scatter" || type === "line" || type === "lineScatter") && xCol && isTextColumn(xCol) ? "The X column holds text: the points are placed row by row, with the text as tick labels." : "";
 
@@ -191,12 +263,28 @@ export function PlotDialog({ sheetId }: { sheetId: string }) {
                   onChange={(e) => setYIds(needsZ ? [c.id] : e.target.checked ? [...yIds, c.id] : yIds.filter((id) => id !== c.id))}
                 />
                 <span>{colLabel(i)}</span>
+                {!hasNumbers(c) && <span className="hint" style={{ marginLeft: 6 }}>no numbers</span>}
               </label>
             ))}
           </div>
         </Row>
       )}
-      {withErrors && yIds.length > 0 && (
+      {splitCols.length > 0 && (
+        <Row label="Split by" title="For a table with one row per measurement: one curve (or one box, one histogram) for each value of this column. The split data is added to the sheet as new columns, which the figure then reads, so fits and comparisons work on them like on any column.">
+          <SelectField value={splitOn ? splitId : ""} options={[{ value: "", label: "None" }, ...splitCols.map((c) => ({ value: c.id, label: `${colLabel(sheet.columns.indexOf(c))} (${splitValues(c).length} values)` }))]} onChange={setSplitId} />
+        </Row>
+      )}
+      {splitRepeats && (
+        <Row label="Repeats" title="Rows of one group that share an X value (replicates): plot their mean with the standard deviation as error bars, or every row as its own point.">
+          <Segmented value={repeats} options={[{ value: "mean", label: "Mean ± SD" }, { value: "points", label: "Every point" }]} onChange={setRepeats} />
+        </Row>
+      )}
+      {splitOn && split && splitCol && (
+        <div className="note">
+          {split.made.plots.length} {groupKind ? "groups" : "curves"}, one per value of {splitCol.longName || "the column"}. Their data is added to this sheet as new columns.
+        </div>
+      )}
+      {withErrors && !splitOn && yIds.length > 0 && (
         <Row label="Error bars" title="The column that holds the errors (SD, SEM …) of each plotted column, drawn as error bars. A column marked Y error in the sheet, or named like one, is offered here; choose None to plot without.">
           <div style={{ display: "flex", flexDirection: "column", gap: 4, width: "100%", maxHeight: 122, overflow: "auto" }}>
             {yIds.map((id) => {
@@ -211,7 +299,7 @@ export function PlotDialog({ sheetId }: { sheetId: string }) {
                   )}
                   <SelectField
                     value={errOf(id)}
-                    options={[{ value: "", label: "None" }, ...colOpts.filter((o) => o.value !== id && o.value !== xId)]}
+                    options={[{ value: "", label: "None" }, ...colOpts.filter((o) => o.value !== id && o.value !== xId && numeric.has(o.value))]}
                     onChange={(v) => setErrChoice({ ...errChoice, [id]: v })}
                     style={{ flex: 1, minWidth: 0 }}
                   />
@@ -219,6 +307,18 @@ export function PlotDialog({ sheetId }: { sheetId: string }) {
               );
             })}
           </div>
+        </Row>
+      )}
+      {!splitOn && unitGroups.length >= 2 && (
+        <Row label="Right Y axis" title="The ticked columns are in different units. Columns chosen here get a Y axis of their own on the right of the figure, titled after them; the others stay on the left axis. A plot can be moved between the axes later with a right-click.">
+          <SelectField
+            value={rightUnits}
+            options={[
+              { value: "", label: "None: one axis for all" },
+              ...unitGroups.slice(1).map((g) => ({ value: unitKey(g), label: `${g.ids.map((id) => sheet.columns.find((c) => c.id === id)?.longName || "column").join(", ")}${g.units ? ` (${g.units})` : ""}` })),
+            ]}
+            onChange={setRightChoice}
+          />
         </Row>
       )}
       {textXNote && <div className="note">{textXNote}</div>}

@@ -3,6 +3,7 @@
 
 import type { Layer, Project } from "../model/types";
 import { CANVAS_MARGIN_MM, layoutLayer } from "./layout";
+import { measureMarkupMm } from "./textMarkup";
 
 export interface LegendSpot {
   /** legend position relative to the frame, mm */
@@ -52,6 +53,46 @@ function crosses(r: Rect, ax: number, ay: number, bx: number, by: number): boole
 
 const half = (v: number) => Math.round(v * 2) / 2;
 
+/** The widest data area the app makes by itself so that names fit under a category axis; past it the names are turned. */
+const MAX_NAMES_FRAME_MM = 120;
+
+/**
+ * Room for the names under the category axis of a layer whose first boxes or bars were just made: the width its
+ * data area needs for the names to stand side by side, or, when that would be too wide, an angle for them. null
+ * when they fit already. Applied once, at creation; afterwards the layout never changes for the labels' sake.
+ */
+export function roomForCategoryNames(project: Project, layer: Layer): { wMm: number } | { angle: number } | null {
+  if (layer.view3d) return null;
+  const ll = layoutLayer(project, layer);
+  const names = ll.horizontalBars ? undefined : ll.categories;
+  if (!names || names.length < 2) return null;
+  let widest = 0;
+  for (const n of names) widest = Math.max(widest, measureMarkupMm(n, layer.axes.x.tickLabelStyle).width);
+  const need = Math.ceil((widest + 1.5) * names.length);
+  if (need <= layer.frame.wMm) return null;
+  return need <= MAX_NAMES_FRAME_MM ? { wMm: need } : { angle: 45 };
+}
+
+/** Apply `roomForCategoryNames` to a layer (a draft, or a throw-away copy); returns the page width the wider layer needs, if any. */
+export function makeRoomForNames(layer: Layer, room: { wMm: number } | { angle: number }): number | null {
+  if ("angle" in room) {
+    layer.axes.x.labelRotation = room.angle;
+    return null;
+  }
+  const grow = room.wMm - layer.frame.wMm;
+  // a legend or color scale beside the frame stays beside it
+  if (layer.legend.xMm >= layer.frame.wMm) layer.legend.xMm += grow;
+  if (layer.colorScale && layer.colorScale.xMm >= layer.frame.wMm) layer.colorScale.xMm += grow;
+  layer.frame.wMm = room.wMm;
+  return Math.ceil((layer.frame.xMm + room.wMm + 5) * 2) / 2;
+}
+
+/** The value axis of a first box plot: "Value", with the units when every column has the same. */
+export function valueTitle(units: string[]): string {
+  const u = units[0]?.trim() ?? "";
+  return u && units.every((x) => x.trim() === u) ? `Value (${u})` : "Value";
+}
+
 /**
  * The place for the legend of a layer whose first plots were just made: the corner of the frame that holds no data
  * (top right first, then top left, bottom right, bottom left); when every corner holds data, beside the frame on
@@ -69,7 +110,9 @@ export function legendSpotAtCreation(project: Project, layer: Layer, canvasWidth
   const pts: { x: Float64Array; y: Float64Array; line: boolean }[] = [];
   const bars: Rect[] = [];
   for (const p of layer.plots) {
-    if (!p.visible || p.yAxis === "y2") continue;
+    if (!p.visible) continue;
+    // a plot on the right axis is drawn against that axis's scale
+    const onRight = p.yAxis === "y2" && !!ll.y2;
     const bins = ll.bins.get(p.id);
     if (p.type === "histogram" && bins) {
       for (const b of bins) {
@@ -87,7 +130,7 @@ export function legendSpotAtCreation(project: Project, layer: Layer, canvasWidth
     for (let i = 0; i < n; i++) {
       const m = ll.toMm(d.x[i], d.y[i]);
       x[i] = m.x;
-      y[i] = m.y;
+      y[i] = onRight ? (ll.y2!.scale.map(d.y[i]) ?? NaN) : m.y;
     }
     pts.push({ x, y, line: p.showLine });
   }
@@ -123,7 +166,8 @@ export function legendSpotAtCreation(project: Project, layer: Layer, canvasWidth
       if (hits({ x0: f.xMm + x, y0: f.yMm + y, x1: f.xMm + x + w, y1: f.yMm + y + h }) === 0) return { xMm: half(x), yMm: half(y) };
     }
   }
-  const xMm = f.wMm + 2;
+  // beside the frame: past the numbers and the title of a right Y axis, when there is one
+  const xMm = half(Math.max(f.wMm, ll.y2 ? ll.y2.bbox.x1 - f.xMm : 0) + 2);
   const need = Math.ceil((f.xMm + xMm + w + CANVAS_MARGIN_MM) * 2) / 2;
   return { xMm, yMm: 0, ...(need > canvasWidthMm ? { canvasWidthMm: need } : {}) };
 }

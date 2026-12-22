@@ -2281,6 +2281,19 @@ export function GraphView({ graph }: { graph: Graph }) {
       }));
       const hasValues = opFits("cdf", graph, ids);
       if (hasValues) analyze.push(...(analyze.length ? [{ type: "sep" } as MenuItem] : []), { label: "Statistics", onSelect: () => startStatistics(graph.id, ids, sel.layerId) });
+      // a second quantity on its own axis: the selected plots of this layer go to the right Y axis (made if needed), or back
+      const plotLayer = graph.layers.find((l) => l.id === sel.layerId);
+      const here = pasteTargets.filter((t) => t.layerId === sel.layerId).map((t) => t.plotId);
+      const toSide: "y" | "y2" = plot?.yAxis === "y2" ? "y" : "y2";
+      const axisMove: MenuItem | null =
+        plot && plotLayer && !plotLayer.view3d && ["scatter", "line", "lineScatter", "bar", "histogram", "fitCurve", "function"].includes(plot.type)
+          ? {
+              label: `Move ${here.length > 1 ? `${here.length} plots ` : ""}to ${toSide === "y2" ? "right" : "left"} Y axis`,
+              // the last plot of the left axis stays: an axis without plots would show 0 to 10
+              disabled: toSide === "y2" && plotLayer.plots.filter((p) => p.yAxis !== "y2" && p.type !== "fitCurve").every((p) => here.includes(p.id)),
+              onSelect: () => state.movePlotsToAxis(graph.id, sel.layerId, here, toSide),
+            }
+          : null;
       const excluded = !!plot && isExcludedPlot(state.project, plot);
       // drag an x range on the graph: the points of the selected plots in it are excluded
       const excludeRange = () =>
@@ -2324,6 +2337,7 @@ export function GraphView({ graph }: { graph: Graph }) {
               } as MenuItem,
             ]
           : []),
+        ...(axisMove ? [axisMove] : []),
         { label: many ? `Copy ${pasteTargets.length} plots to new figure` : "Copy to new figure", onSelect: copyToNewFigure },
         ...(analyze.length ? [{ type: "submenu", label: many ? `Analyze ${pasteTargets.length} ${opFits("smooth", graph, ids) ? "curves" : "plots"}` : "Analyze", items: analyze } as MenuItem] : []),
         // one curve of a time series is no group; boxes, histograms and bars are, and so are several selected plots

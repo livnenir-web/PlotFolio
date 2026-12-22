@@ -1,14 +1,14 @@
 // A throw-away graph of the columns chosen in the Plot Columns dialog, for its preview. It is built the way the
 // store builds the real one (store.plotColumns / addPlot) but never enters the project.
 
-import { defaultColorScale, make3D, newGraph, newPlot } from "../model/defaults";
-import { axisTitleFor, columnPlotName } from "../model/store";
+import { defaultColorScale, make3D, newAxis, newGraph, newPlot } from "../model/defaults";
+import { axisTitleFor, columnPlotName, titleOfColumns } from "../model/store";
 import { escapeMarkup } from "../model/markupEscape";
 import type { Graph, PlotSource, Project, Sheet } from "../model/types";
 import { defaultMatrixSource } from "../graph/matrix";
 import type { PlotKind } from "../graph/plotKinds";
 import { isTextColumn, sharedAxisTitle, textAxisTicks, xErrorColumnOf, yErrorColumnOf } from "../model/plotSetup";
-import { legendSpotAtCreation } from "../graph/legendPlace";
+import { legendSpotAtCreation, makeRoomForNames, roomForCategoryNames, valueTitle } from "../graph/legendPlace";
 import type { Column } from "../model/types";
 
 export interface PlotChoice {
@@ -19,6 +19,12 @@ export interface PlotChoice {
   matrixMode: "block" | "xyz";
   /** the error column chosen for a Y column (null or "" = none) */
   yErr?: Record<string, string | null>;
+  /** set by a split (see model/splitBy.ts): the X column and the name of each plot, and the axis titles */
+  xOf?: Record<string, string | null>;
+  names?: Record<string, string>;
+  titles?: { x?: string; y?: string };
+  /** Y columns drawn against a right Y axis */
+  rightAxis?: string[];
 }
 
 export function previewGraph(project: Project, sheet: Sheet, c: PlotChoice): Graph | null {
@@ -39,9 +45,12 @@ export function previewGraph(project: Project, sheet: Sheet, c: PlotChoice): Gra
   const xy = type === "scatter" || type === "line" || type === "lineScatter";
   const xc = col(c.xId);
   const textX = xy && !!xc && isTextColumn(xc);
+  const right = new Set(xy ? (c.rightAxis ?? []).filter((id) => ys.includes(id)) : []);
+  if (right.size === ys.length) right.clear();
+  if (right.size) l.axes.y2 = newAxis(d, "y2", titleOfColumns(sheet, sheet.columns.filter((x) => right.has(x.id))) ?? "");
   for (const yId of ys) {
     const yc = col(yId);
-    const src: PlotSource = { sheetId: sheet.id, xColId: noXy || textX ? null : c.xId, yColId: yId, zColId: c.zId };
+    const src: PlotSource = { sheetId: sheet.id, xColId: noXy || textX ? null : c.xOf && yId in c.xOf ? c.xOf[yId] : c.xId, yColId: yId, zColId: c.zId };
     if (isMatrix) src.matrix = { ...defaultMatrixSource(sheet), mode: c.matrixMode, zColId: c.zId };
     else if (xy || type === "bar") {
       const e = c.yErr && yId in c.yErr ? c.yErr[yId] || null : yc ? yErrorColumnOf(sheet, sheet.columns.indexOf(yc)) : null;
@@ -49,8 +58,9 @@ export function previewGraph(project: Project, sheet: Sheet, c: PlotChoice): Gra
       const xe = xy && !textX ? xErrorColumnOf(sheet, c.xId) : null;
       if (xe) src.xErrColId = xe;
     }
-    const plot = newPlot(d, l, src, yc ? columnPlotName(yc, sheet.columns.indexOf(yc)) : escapeMarkup(sheet.name), type);
+    const plot = newPlot(d, l, src, c.names?.[yId] ?? (yc ? columnPlotName(yc, sheet.columns.indexOf(yc)) : escapeMarkup(sheet.name)), type);
     c.kind.apply?.(plot);
+    if (right.has(yId)) plot.yAxis = "y2";
     if (plot.colormap && !l.colorScale) l.colorScale = defaultColorScale(d, l.frame);
     l.plots.push(plot);
     l.nextColorIndex++;
@@ -67,17 +77,33 @@ export function previewGraph(project: Project, sheet: Sheet, c: PlotChoice): Gra
     l.axes.y.title = "Y";
   } else if (type === "box") {
     l.axes.x.title = "";
-    l.axes.y.title = "Value";
+    l.axes.y.title = valueTitle(ys.map((id) => col(id)?.units ?? ""));
   } else if (type === "histogram") {
     l.axes.x.title = ys.length > 1 ? "Value" : title(ys[0]);
     l.axes.y.title = first.histogram?.display === "cdf" ? "Cumulative fraction" : "Count";
     if (first.histogram?.display === "cdf") Object.assign(l.legend, { xMm: Math.round(l.frame.wMm * 0.5), yMm: Math.round((l.frame.hMm - 2.5 - 3.4 * ys.length) * 2) / 2 });
   } else {
     l.axes.x.title = title(c.xId);
-    l.axes.y.title = (xy ? sharedAxisTitle(ys.map((id) => col(id)).filter((x): x is Column => !!x)) : null) ?? title(ys[0]);
+    const leftIds = ys.filter((id) => !right.has(id));
+    l.axes.y.title = (xy ? sharedAxisTitle(leftIds.map((id) => col(id)).filter((x): x is Column => !!x)) : null) ?? title(leftIds[0] ?? ys[0]);
     if (textX && xc) {
       l.axes.x.customTicks = textAxisTicks(xc, l.frame.wMm, l.axes.x.tickLabelStyle.sizePt);
       l.axes.x.customTicksMode = "replace";
+    }
+  }
+  if (!(type === "surface3d" || type === "scatter3d" || isMatrix)) {
+    if (c.titles?.x !== undefined) l.axes.x.title = c.titles.x;
+    if (c.titles?.y !== undefined) l.axes.y.title = c.titles.y;
+  }
+  if (type === "box" || type === "bar") {
+    const room = roomForCategoryNames(project, l);
+    if (room) {
+      // a new layer object: the layout made to measure the names is cached on the old one
+      const wider = structuredClone(l);
+      const page = makeRoomForNames(wider, room);
+      g.layers[0] = wider;
+      if (page && page > g.canvas.widthMm) g.canvas.widthMm = page;
+      return g;
     }
   }
   if (first?.histogram?.display !== "cdf") {

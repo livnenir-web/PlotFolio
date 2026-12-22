@@ -248,6 +248,9 @@ export function remapFormulaReferences(before: readonly Column[], after: Column[
     const ni = newIndex.get(before[oldIdx].id);
     if (ni === undefined) return DELETED_REF;
     if (newNames.byName.get(name) === ni) return name;
+    // the column was renamed: a formula that called it by its old name now uses the new one, if a formula can
+    const renamed = after[ni].longName.trim();
+    if (before[oldIdx].longName.trim() === name && renamed && newNames.byName.get(renamed) === ni) return renamed;
     return columnLetter(ni);
   };
   for (const col of after) {

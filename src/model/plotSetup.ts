@@ -54,7 +54,8 @@ export function defaultYColumns(sheet: Sheet): string[] {
     const e = yErrorColumnOf(sheet, i, true);
     if (e) asError.add(e);
   });
-  const ys = sheet.columns.filter((c) => c.designation === "Y" && !asError.has(c.id)).map((c) => c.id);
+  // a column without a single number (comments, an empty column) is not ticked: it would be an empty curve in the legend
+  const ys = sheet.columns.filter((c) => c.designation === "Y" && !asError.has(c.id) && hasNumbers(c)).map((c) => c.id);
   if (ys.length) return ys;
   // a sheet of one column (imported as "X"): that column is the data, plotted against the row number
   const only = sheet.columns.find(hasNumbers);

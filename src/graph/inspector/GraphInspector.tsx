@@ -1,5 +1,6 @@
 import { oneUndoStep, useStore } from "../../model/store";
 import { MAX_CANVAS_MM, columnLetter, defaultColormap, newAxis } from "../../model/defaults";
+import { JOURNAL_WIDTHS_MM, JOURNAL_WIDTH_LABELS, fitToPageWidth } from "../journalWidth";
 import type { Axis, BandConnect, DataLabels, Graph, Layer, LineConnect, LineStyle, MarkerShape, NumberFormat, Plot, Selection, TextItem } from "../../model/types";
 import { CheckField, ColorField, FontFields, Group, InTab, InspectorPanel, NumberField, OpacityField, PanelTabs, RangeInput, Row, Segmented, SelectField, TextField } from "../../ui/Fields";
 import { Icon } from "../../ui/Icon";
@@ -137,6 +138,50 @@ const FIGURE_TABS = [
   { id: "animation", label: "Animation" },
 ];
 
+// what the two boxes under the journal widths were left at: kept while the app runs, for every figure
+const journalChoice = { resize: true, keepShape: false };
+
+/** Journal width buttons: set the page to a column width and, if ticked, let the figure fill it. One undo step. */
+function JournalWidthRows({ graph }: { graph: Graph }) {
+  const widths = useStore((s) => s.project.defaults.journalWidthsMm) ?? JOURNAL_WIDTHS_MM;
+  const [resize, setResize] = useState(journalChoice.resize);
+  const [keepShape, setKeepShape] = useState(journalChoice.keepShape);
+  const apply = (w: number) => {
+    const st = useStore.getState();
+    const g = st.project.graphs.find((x) => x.id === graph.id);
+    if (!g) return;
+    if (!resize) st.updateGraph(graph.id, (d) => void (d.canvas.widthMm = w));
+    else {
+      const fitted = fitToPageWidth(st.project, g, w, keepShape);
+      st.updateGraph(graph.id, (d) => {
+        d.canvas = fitted.canvas;
+        d.layers = fitted.layers;
+      });
+    }
+    // the page has another size: show all of it (after the view has drawn the new page)
+    window.setTimeout(() => window.dispatchEvent(new CustomEvent("plotkit:zoom", { detail: "zoomFit" })), 60);
+  };
+  return (
+    <>
+      <Row label="Journal width" wrap title="Set the page to the width of a journal figure. With the box below ticked, the data areas stretch so the figure fills the page; text sizes and line widths stay as they are, in points. The widths can be changed in Settings.">
+        {widths.map((w, i) => (
+          <button key={i} className={"btn small" + (Math.abs(graph.canvas.widthMm - w) < 0.01 ? " on" : "")} title={`${w} mm`} onClick={() => apply(w)}>
+            {JOURNAL_WIDTH_LABELS[i]}
+          </button>
+        ))}
+      </Row>
+      <Row label="">
+        <CheckField label="Resize the plot to fill the page" checked={resize} onChange={(v) => { journalChoice.resize = v; setResize(v); }} />
+      </Row>
+      {resize && (
+        <Row label="" title="Ticked: the data area keeps its proportions, so the figure also grows taller or shorter. Not ticked: only the width changes.">
+          <CheckField label="Keep the plot's shape" checked={keepShape} onChange={(v) => { journalChoice.keepShape = v; setKeepShape(v); }} />
+        </Row>
+      )}
+    </>
+  );
+}
+
 function CanvasInspector({ graph }: { graph: Graph }) {
   const st = useStore;
   const sheets = useStore((s) => s.project.sheets);
@@ -154,6 +199,7 @@ function CanvasInspector({ graph }: { graph: Graph }) {
         <Row label="Width (mm)">
           <NumberField value={graph.canvas.widthMm} min={10} max={MAX_CANVAS_MM} step={1} onCommit={(v) => update((g) => void (g.canvas.widthMm = v))} />
         </Row>
+        <JournalWidthRows graph={graph} />
         <Row label="Height (mm)">
           <NumberField value={layout.heightMm} min={10} max={MAX_CANVAS_MM} step={1} disabled={graph.canvas.autoHeight} onCommit={(v) => update((g) => void (g.canvas.heightMm = v))} />
         </Row>
@@ -1644,6 +1690,9 @@ function ShapeInspector({ graph, layer, shape }: { graph: Graph; layer: Layer; s
         if (sh) fn(sh);
       }
     });
+  // stroke edits go to every selected shape, fill edits to every selected shape that has an inside (rule: a command acts on the whole selection)
+  const FILLABLE = ["rect", "ellipse", "polygon"];
+  const updFill = (fn: (s: Shape) => void) => updAll((s) => void (FILLABLE.includes(s.kind) && fn(s)));
   const order = (delta: 1 | -1 | "front" | "back") => (coShapes.length ? st.getState().moveShapes(graph.id, allShapes, delta) : st.getState().moveShape(graph.id, layer.id, shape.id, delta));
   const removeAll = () => {
     if (!coShapes.length) return st.getState().deleteShape(graph.id, layer.id, shape.id);
@@ -1758,7 +1807,13 @@ function ShapeInspector({ graph, layer, shape }: { graph: Graph; layer: Layer; s
     <InspectorPanel kind="shape" defaultOpen="bounds">
       <Head icon={isImage ? "image" : "shapes"} title={title} />
       <Breadcrumb graph={graph} layer={layer} />
-      <MultiHint n={sameKind.length} what={`${title.toLowerCase()}s`} />
+      {coShapes.length > sameKind.length ? (
+        <div className="note">
+          {coShapes.length + 1} shapes selected: stroke, fill and order apply to all of them.
+        </div>
+      ) : (
+        <MultiHint n={sameKind.length} what={`${title.toLowerCase()}s`} />
+      )}
       {isBracket && (
         <Group>
           <Row label="Label">
@@ -1933,10 +1988,10 @@ function ShapeInspector({ graph, layer, shape }: { graph: Graph; layer: Layer; s
       )}
       <Group id="stroke" title={isImage ? "Border" : "Stroke"}>
         <Row label="Color">
-          <ColorField value={shape.stroke} onChange={(v) => upd((s) => void (s.stroke = v))} />
+          <ColorField value={shape.stroke} onChange={(v) => updAll((s) => void (s.stroke = v))} />
         </Row>
         <Row label="Width (pt)">
-          <NumberField value={shape.strokeWidthPt} step={0.25} min={0} onCommit={(v) => upd((s) => void (s.strokeWidthPt = v))} style={{ width: 60 }} />
+          <NumberField value={shape.strokeWidthPt} step={0.25} min={0} onCommit={(v) => updAll((s) => void (s.strokeWidthPt = v))} style={{ width: 60 }} />
           <SelectField<LineStyle>
             value={shape.dash}
             options={[
@@ -1946,7 +2001,7 @@ function ShapeInspector({ graph, layer, shape }: { graph: Graph; layer: Layer; s
               { value: "dashdot", label: "Dash-dot" },
               { value: "custom", label: "Custom…" },
             ]}
-            onChange={(v) => upd((s) => void (s.dash = v))}
+            onChange={(v) => updAll((s) => void (s.dash = v))}
           />
         </Row>
         {shape.dash === "custom" && (
@@ -1955,7 +2010,7 @@ function ShapeInspector({ graph, layer, shape }: { graph: Graph; layer: Layer; s
               value={shape.dashPt.join(" ")}
               mono
               onCommit={(v) =>
-                upd((s) => {
+                updAll((s) => {
                   const arr = parseNumberList(v).filter((x) => x >= 0);
                   s.dashPt = arr.length ? arr : [4, 2];
                 })
@@ -1996,15 +2051,15 @@ function ShapeInspector({ graph, layer, shape }: { graph: Graph; layer: Layer; s
       ) : (
         <Group title="Fill">
           <Row label="">
-            <CheckField label="Filled" checked={shape.fill !== null} onChange={(v) => upd((s) => void (s.fill = v ? "#0072B2" : null))} />
+            <CheckField label="Filled" checked={shape.fill !== null} onChange={(v) => updFill((s) => void (s.fill = v ? (s.fill ?? "#0072B2") : null))} />
           </Row>
           {shape.fill !== null && (
             <>
               <Row label="Color">
-                <ColorField value={shape.fill} onChange={(v) => upd((s) => void (s.fill = v))} />
+                <ColorField value={shape.fill} onChange={(v) => updFill((s) => void (s.fill = v))} />
               </Row>
               <Row label="Opacity">
-                <RangeInput min={0} max={1} step={0.05} value={shape.fillOpacity} onChange={(v) => upd((s) => void (s.fillOpacity = v))} style={{ flex: 1 }} />
+                <RangeInput min={0} max={1} step={0.05} value={shape.fillOpacity} onChange={(v) => updFill((s) => void (s.fillOpacity = v))} style={{ flex: 1 }} />
                 <span className="hint" style={{ width: 36 }}>
                   {Math.round(shape.fillOpacity * 100)}%
                 </span>

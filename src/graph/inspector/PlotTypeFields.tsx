@@ -31,6 +31,15 @@ export function ColormapFields({ plot, upd }: { plot: Plot; upd: Upd }) {
           Auto
         </button>
       </Row>
+      {cm.min != null && cm.max != null && cm.min > cm.max && (
+        <Row label="" wrap>
+          <span className="note">From is above To, so the colors and the bar run backwards.</span>
+          <button className="btn small" title="Put the smaller number first. To turn the colors around on purpose, tick Reverse instead." onClick={() => u((c) => void ([c.min, c.max] = [c.max, c.min]))}>
+            Swap
+          </button>
+        </Row>
+      )}
+      {cm.min != null && cm.min === cm.max && <div className="note">From and To are equal: the colors cover {cm.min} to {cm.min + 1} until they differ.</div>}
       {cm.name === "custom" && (
         <>
           {(cm.custom?.length ? cm.custom : DEFAULT_CUSTOM_STOPS).map((stop, i, arr) => (

@@ -10,6 +10,7 @@ import {
   newColumn,
   newShape,
   newGraph,
+  newAxis,
   newLayer,
   newPlot,
   newProject,
@@ -29,7 +30,8 @@ import { excludeRows, includeRows, type ExcludeResult } from "./exclude";
 import { CANVAS_MARGIN_MM, layoutGraph } from "../graph/layout";
 import { escapeMarkup } from "./markupEscape";
 import { isTextColumn, sharedAxisTitle, textAxisTicks, xErrorColumnOf, yErrorColumnOf } from "./plotSetup";
-import { legendSpotAtCreation } from "../graph/legendPlace";
+import { legendSpotAtCreation, makeRoomForNames, roomForCategoryNames, valueTitle } from "../graph/legendPlace";
+import { adoptSplitColumns, splitTable } from "./splitBy";
 import { produce } from "immer";
 
 export interface CellEdit {
@@ -193,8 +195,37 @@ export interface AppState {
     type?: Plot["type"],
     apply?: (p: Plot) => void,
     /** yErr: the error column chosen for a Y column (null = none); a Y column not named here takes the column marked "Y error" that follows it */
-    opts?: { yErr?: Record<string, string | null> },
+    opts?: PlotColumnsOptions,
   ) => string;
+  /**
+   * Plot a long-format sheet split by the values of a text column: the split data becomes new columns of the same
+   * sheet (columns from an earlier, identical split are used again) and each group one plot. One undo step.
+   */
+  /**
+   * Put plots of a layer on its right Y axis (or back on the left one), with the fit curves made from them. The
+   * right axis is made if the layer has none and titled after the plots' columns; a legend the user has not moved
+   * is placed again, clear of the new axis. One undo step.
+   */
+  movePlotsToAxis: (graphId: string, layerId: string, plotIds: string[], side: "y" | "y2") => void;
+  plotSplit: (
+    sheetId: string,
+    split: { byId: string; xId: string | null; yIds: string[]; repeats: "mean" | "points" },
+    target: { graphId: string; layerId: string } | null,
+    type?: Plot["type"],
+    apply?: (p: Plot) => void,
+  ) => string | null;
+}
+
+export interface PlotColumnsOptions {
+  yErr?: Record<string, string | null>;
+  /** Y columns drawn against a right Y axis, which is made (and titled after them) if the layer has none */
+  rightAxis?: string[];
+  /** the X column of a Y column, where it is not the one given for all */
+  xOf?: Record<string, string | null>;
+  /** plot names (markup) in place of the column names */
+  names?: Record<string, string>;
+  /** axis titles (markup) for a layer that was empty, in place of those taken from the plotted columns */
+  titles?: { x?: string; y?: string };
 }
 
 function sheetOf(p: Project, id: string): Sheet {
@@ -650,7 +681,11 @@ export const useStore = create<AppState>()(
             const idx = sh.columns.findIndex((x) => x.id === colId);
             const c = sh.columns[idx];
             if (!c) return;
+            // a new name: formulas that read this column by its old name follow (Temperature/10 → T/10, or A/10)
+            const renamed = patch.longName !== undefined && patch.longName !== c.longName;
+            const before = renamed ? sh.columns.map((x) => ({ ...x })) : null;
             Object.assign(c, patch);
+            if (before) remapFormulaReferences(before, sh.columns);
             if (patch.formula !== undefined && !patch.formula.trim()) {
               c.formula = undefined;
               c.formulaError = undefined;
@@ -1088,14 +1123,43 @@ export const useStore = create<AppState>()(
             const i = sheet.columns.findIndex((c) => c.id === yId);
             return i >= 0 ? yErrorColumnOf(sheet, i) : null;
           };
+          const xOf = (yId: string): string | null => (opts?.xOf && yId in opts.xOf ? opts.xOf[yId] : xColId);
+          const setTitles = (l: Layer) => {
+            if (opts?.titles?.x !== undefined) l.axes.x.title = opts.titles.x;
+            if (opts?.titles?.y !== undefined) l.axes.y.title = opts.titles.y;
+          };
           if (type === "heatmap" || type === "contour" || type === "surface3d" || type === "scatter3d" || type === "bar" || type === "box") {
-            for (const yId of yColIds) get().addPlot(graphId, layerId!, type, { sheetId, xColId, yColId: yId, ...(type === "bar" && yErrOf(yId) ? { yErrColId: yErrOf(yId) } : {}) }, undefined, apply);
+            const empty = !get().project.graphs.find((g) => g.id === graphId)?.layers.find((l) => l.id === layerId)?.plots.length;
+            for (const yId of yColIds) get().addPlot(graphId, layerId!, type, { sheetId, xColId: xOf(yId), yColId: yId, ...(type === "bar" && yErrOf(yId) ? { yErrColId: yErrOf(yId) } : {}) }, opts?.names?.[yId], apply);
+            if (empty && (type === "box" || type === "bar")) {
+              // a first figure that needs no repair: the names under the axis get the room they need (once, here)
+              const lay = get().project.graphs.find((g) => g.id === graphId)?.layers.find((l) => l.id === layerId);
+              const room = lay ? roomForCategoryNames(get().project, lay) : null;
+              const units = yColIds.map((id) => sheet.columns.find((c) => c.id === id)?.units ?? "");
+              mutate((p) => {
+                const g = graphOf(p, graphId!);
+                const l = layerOf(g, layerId!);
+                if (type === "box") l.axes.y.title = valueTitle(units);
+                setTitles(l);
+                const page = room ? makeRoomForNames(l, room) : null;
+                if (page && page > g.canvas.widthMm) g.canvas.widthMm = page;
+              });
+            } else if (empty && opts?.titles) mutate((p) => setTitles(layerOf(graphOf(p, graphId!), layerId!)));
             return graphId;
           }
           let wasEmpty = false;
+          const right = new Set(type === "histogram" ? [] : (opts?.rightAxis ?? []).filter((id) => yColIds.includes(id)));
+          // everything on the right axis would leave the left one empty: then nothing moves
+          if (right.size === yColIds.length) right.clear();
           mutate((p) => {
             const g = graphOf(p, graphId!);
             const l = layerId ? layerOf(g, layerId) : g.layers[0];
+            if (right.size && !l.view3d) {
+              const hadPlots = l.plots.some((x) => x.yAxis === "y2");
+              if (!l.axes.y2) l.axes.y2 = newAxis(d, "y2", RIGHT_AXIS_PLACEHOLDER);
+              const cols = sheet.columns.filter((c) => right.has(c.id));
+              if (!hadPlots && l.axes.y2.title === RIGHT_AXIS_PLACEHOLDER) l.axes.y2.title = titleOfColumns(sheet, cols) ?? RIGHT_AXIS_PLACEHOLDER;
+            }
             const xCol = xColId ? sheet.columns.find((c) => c.id === xColId) : undefined;
             const xIdx = xCol ? sheet.columns.indexOf(xCol) : -1;
             // an X column of text (names, dates kept as text): the points stand at their rows and the axis shows the text
@@ -1107,8 +1171,9 @@ export const useStore = create<AppState>()(
               if (yIdx < 0) continue;
               const yCol = sheet.columns[yIdx];
               const yErrColId = type === "histogram" ? null : yErrOf(yId);
-              const plot = newPlot(d, l, { sheetId, xColId: textX ? null : xColId, yColId: yId, yErrColId, ...(xErrColId ? { xErrColId } : {}) }, columnPlotName(yCol, yIdx), type);
+              const plot = newPlot(d, l, { sheetId, xColId: textX ? null : xOf(yId), yColId: yId, yErrColId, ...(xErrColId ? { xErrColId } : {}) }, opts?.names?.[yId] ?? columnPlotName(yCol, yIdx), type);
               apply?.(plot);
+              if (right.has(yId)) plot.yAxis = "y2";
               l.plots.push(plot);
               l.nextColorIndex++;
               if (l.plots.length === 1) {
@@ -1125,9 +1190,10 @@ export const useStore = create<AppState>()(
                     l.axes.x.customTicksMode = "replace";
                   }
                   // several columns share the axis: it is titled by what they have in common, the names are in the legend
-                  const shared = sharedAxisTitle(yColIds.map((id) => sheet.columns.find((c) => c.id === id)).filter((c): c is Column => !!c));
-                  l.axes.y.title = shared ?? axisTitleFor(yCol, yIdx);
+                  const leftCols = yColIds.filter((id) => !right.has(id)).map((id) => sheet.columns.find((c) => c.id === id)).filter((c): c is Column => !!c);
+                  l.axes.y.title = titleOfColumns(sheet, leftCols.length ? leftCols : [yCol]) ?? axisTitleFor(yCol, yIdx);
                 }
+                setTitles(l);
               }
             }
           });
@@ -1140,6 +1206,41 @@ export const useStore = create<AppState>()(
           get().openTab({ kind: "graph", id: graphId });
           get().setSelection({ kind: "layer", graphId, layerId: layerId! });
           return graphId;
+        }),
+        movePlotsToAxis: (graphId, layerId, plotIds, side) => oneUndoStep(() => {
+          const ids = new Set(plotIds);
+          mutate((p) => {
+            const l = layerOf(graphOf(p, graphId), layerId);
+            if (l.view3d) return;
+            const moved = l.plots.filter((x) => ids.has(x.id));
+            if (!moved.length) return;
+            if (side === "y2") {
+              const hadPlots = l.plots.some((x) => x.yAxis === "y2");
+              if (!l.axes.y2) l.axes.y2 = newAxis(p.defaults, "y2", RIGHT_AXIS_PLACEHOLDER);
+              // an axis nobody titled yet is named after what now stands on it
+              if (!hadPlots && l.axes.y2.title === RIGHT_AXIS_PLACEHOLDER) l.axes.y2.title = titleOfPlots(p, moved) ?? RIGHT_AXIS_PLACEHOLDER;
+            }
+            for (const x of l.plots) if (ids.has(x.id) || (x.fit && ids.has(x.fit.sourcePlotId))) x.yAxis = side;
+          });
+          // a legend still where the app put it makes room for the numbers of the new axis; the page is widened for it if needed
+          const lg = get().project.graphs.find((g) => g.id === graphId)?.layers.find((l) => l.id === layerId)?.legend;
+          const untouched = !!lg?.auto && lg.auto.xMm === lg.xMm && lg.auto.yMm === lg.yMm;
+          if (untouched) get().settleLegend(graphId, layerId, true);
+        }),
+        plotSplit: (sheetId, split, target, type = "scatter", apply) => oneUndoStep(() => {
+          const sheet = get().project.sheets.find((s) => s.id === sheetId);
+          if (!sheet) return null;
+          const noX = type === "histogram" || type === "box";
+          const made = splitTable(sheet, { ...split, xId: noX ? null : split.xId });
+          if (!made) return null;
+          const { append, plots } = adoptSplitColumns(sheet, made);
+          if (append.length) get().appendColumns(sheetId, append);
+          return get().plotColumns(sheetId, plots.map((p) => p.yColId), null, target, type, apply, {
+            yErr: Object.fromEntries(plots.map((p) => [p.yColId, p.yErrColId])),
+            xOf: Object.fromEntries(plots.map((p) => [p.yColId, p.xColId])),
+            names: Object.fromEntries(plots.map((p) => [p.yColId, p.name])),
+            titles: splitTitles(sheet, { ...split, xId: noX ? null : split.xId }, type),
+          });
         }),
       };
     }),
@@ -1163,6 +1264,36 @@ function reorder<T>(arr: T[], i: number, delta: 1 | -1 | "front" | "back"): void
 export function axisTitleFor(col: Column, idx: number): string {
   const name = columnPlotName(col, idx);
   return col.units.trim() ? `${name} (${col.units.trim()})` : name;
+}
+
+/** What a right Y axis is called until it gets a title of its own. */
+export const RIGHT_AXIS_PLACEHOLDER = "Y2 axis title";
+
+/** The title of an axis that shows these columns: the column's own, or what several have in common. */
+export function titleOfColumns(sheet: Sheet, cols: Column[]): string | null {
+  if (!cols.length) return null;
+  if (cols.length === 1) return axisTitleFor(cols[0], sheet.columns.indexOf(cols[0]));
+  return sharedAxisTitle(cols) ?? axisTitleFor(cols[0], sheet.columns.indexOf(cols[0]));
+}
+
+/** The title of an axis that shows these plots, from their Y columns (null when they read no column, or columns of several sheets). */
+function titleOfPlots(p: Project, plots: Plot[]): string | null {
+  const data = plots.filter((x) => !x.func && x.type !== "fitCurve");
+  const sheet = p.sheets.find((s) => s.id === data[0]?.source.sheetId);
+  if (!sheet || data.some((x) => x.source.sheetId !== sheet.id)) return null;
+  const cols = data.map((x) => sheet.columns.find((c) => c.id === x.source.yColId)).filter((c): c is Column => !!c);
+  return titleOfColumns(sheet, cols);
+}
+
+/** The axis titles of a figure split by a text column: those of the columns that were split, not of the new ones. */
+export function splitTitles(sheet: Sheet, split: { xId: string | null; yIds: string[] }, type: Plot["type"]): { x?: string; y?: string } {
+  const title = (c: Column | undefined) => (c ? axisTitleFor(c, sheet.columns.indexOf(c)) : undefined);
+  const xc = split.xId ? sheet.columns.find((c) => c.id === split.xId) : undefined;
+  const ys = split.yIds.map((id) => sheet.columns.find((c) => c.id === id)).filter((c): c is Column => !!c);
+  const y = ys.length > 1 ? (sharedAxisTitle(ys) ?? title(ys[0])) : title(ys[0]);
+  if (type === "histogram") return { x: y };
+  if (type === "box") return { x: "", y };
+  return { x: title(xc) ?? "", y };
 }
 
 // Keep `dirty` consistent with the saved reference (so undoing back to the saved state clears it).
