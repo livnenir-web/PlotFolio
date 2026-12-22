@@ -52,7 +52,9 @@ Everything a run produces goes under `qa/runs/<date>/` (date as `YYYY-MM-DD`, lo
 
 1. **Start.**
    - Read the usage figures with `mcp__ccd_session_mgmt__get_usage` (load it with ToolSearch if needed). Note
-     "Weekly · all models" and the weekly figure of the model in use.
+     "Weekly · all models".
+   - If the Mac is on battery it may sleep and cut the testers off (2026-12-22): start `caffeinate -i -t 7200 &`,
+     note its process id, and stop it at the end of Part 1.
    - `git status --short` and `git log --oneline -3`: note them, touch nothing.
    - `node qa/data/generate.mjs`, `node qa/lib/server.mjs start`, `node qa/lib/log.mjs check`.
    - Delete `qa/runs/` folders older than 30 days.
@@ -85,13 +87,17 @@ Everything a run produces goes under `qa/runs/<date>/` (date as `YYYY-MM-DD`, lo
    - `detail`: what was tried, what happened, the proposed change, what it touches, open choices;
    - bug lines: one line each, worst first, at most ten (the rest stay in the log);
    - `reminders`: the texts that `node qa/lib/log.mjs reminders` prints (see "Reminders for Nir" below).
-9. **Usage.** Read the figures again. This run's cost is the larger of the two weekly differences (if a figure
+9. **Usage.** Read the figures again. This run's cost is the difference in "Weekly · all models" (Nir, 2026-12-22:
+   that is his weekly budget; the per-model figure overstates it and must not be used for the alert) (if a figure
    reset during the run, record nothing and say so). `node qa/lib/log.mjs usage add <percent>`. If the result
    says `overLimit: true`, put this first in `notes` and in the chat message: the morning runs are above 10% of
    the weekly allowance, with the numbers, and the offer to run less often (every second day, or weekdays only).
 10. **Show it.** Send `qa/runs/<date>/report.html` with `SendUserFile` (display `render`). Mark the three as
     shown: `log.mjs set <id> status=shown`, and the reminders on the page: `log.mjs reminders mentioned <id> …`.
-    Stop the server. Close with a short chat message: the three titles,
+    Stop the server. **Always state the usage** (Nir, 2026-12-22: keep track and remind him, every morning,
+    whether or not it is over the limit): one line in the chat message and in `notes` with this run's cost, the
+    total of the morning runs over the last 7 days, and the account's "Weekly · all models" figure now.
+    Close with a short chat message: the three titles,
     the number of bugs, and "Reply with the numbers to build first". Then wait.
 
 ### Brief for each testing agent
