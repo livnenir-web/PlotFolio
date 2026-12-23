@@ -66,7 +66,7 @@ function needsSheet(command: string): void {
 
 function typingTarget(): boolean {
   const el = document.activeElement as HTMLElement | null;
-  return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
+  return !!el && !el.classList.contains("anim-scrub") && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
 }
 
 /**
@@ -232,6 +232,9 @@ export function handleMenu(id: string): void {
       break;
     case "addLayer":
       if (graphId) st.setSelection({ kind: "layer", graphId, layerId: st.addLayer(graphId) });
+      break;
+    case "panels":
+      if (graphId) d.setPanelsDialog({ graphId });
       break;
     case "addText":
       window.dispatchEvent(new CustomEvent("plotkit:addText"));

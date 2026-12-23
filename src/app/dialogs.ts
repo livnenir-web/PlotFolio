@@ -45,6 +45,9 @@ interface DialogState {
   setCompare: (v: DialogState["compare"]) => void;
   functionDialog: { graphId: string; layerId: string | "new" } | null;
   setFunctionDialog: (v: { graphId: string; layerId: string | "new" } | null) => void;
+  /** Graph ▸ Panels…: the figure to arrange as a grid of panels. */
+  panelsDialog: { graphId: string } | null;
+  setPanelsDialog: (v: { graphId: string } | null) => void;
   /** columns being dragged from a sheet (pointer-based), and the graph currently under the pointer */
   columnDrag: { sheetId: string; cols: number[]; x: number; y: number; overGraphId: string | null } | null;
   /** id of the image shape whose edges currently crop instead of resize */
@@ -96,6 +99,8 @@ export const useDialogs = create<DialogState>((set) => ({
   setCompare: (compare) => set({ compare }),
   functionDialog: null,
   setFunctionDialog: (functionDialog) => set({ functionDialog }),
+  panelsDialog: null,
+  setPanelsDialog: (panelsDialog) => set({ panelsDialog }),
   columnDrag: null,
   cropShapeId: null,
   setCropShapeId: (cropShapeId) => set({ cropShapeId }),

@@ -101,6 +101,7 @@ const GRAPH: MenuDef = {
   items: [
     { id: "newGraph", label: "New Graph" },
     { id: "addLayer", label: "Add Layer", when: "graph" },
+    { id: "panels", label: "Panels…", when: "graph" },
     { id: "addText", label: "Add Text", when: "graph" },
     { id: "insertFunction", label: "Insert Function…", when: "graph" },
     SEP,

@@ -1,4 +1,4 @@
-import { oneUndoStep, useStore } from "../../model/store";
+import { automaticNames, followSourceNames, oneUndoStep, useStore } from "../../model/store";
 import { MAX_CANVAS_MM, columnLetter, defaultColormap, newAxis } from "../../model/defaults";
 import { JOURNAL_WIDTHS_MM, JOURNAL_WIDTH_LABELS, fitToPageWidth } from "../journalWidth";
 import type { Axis, BandConnect, DataLabels, Graph, Layer, LineConnect, LineStyle, MarkerShape, NumberFormat, Plot, Selection, TextItem } from "../../model/types";
@@ -234,9 +234,14 @@ function CanvasInspector({ graph }: { graph: Graph }) {
         title="Layers"
         info="Click a layer to edit it. Drag one to change the drawing order: lower in the list draws on top. Untick a layer to hide it: it stays in the figure with its plots, but is not drawn or exported."
         right={
-          <button className="btn small" onClick={() => st.getState().setSelection({ kind: "layer", graphId: graph.id, layerId: st.getState().addLayer(graph.id) })}>
-            Add
-          </button>
+          <span style={{ display: "inline-flex", gap: 4 }}>
+            <button className="btn small" title="Arrange the figure as a grid of panels (1 × 2, 2 × 2 …), adding the empty panels that are missing" onClick={() => useDialogs.getState().setPanelsDialog({ graphId: graph.id })}>
+              Panels…
+            </button>
+            <button className="btn small" onClick={() => st.getState().setSelection({ kind: "layer", graphId: graph.id, layerId: st.getState().addLayer(graph.id) })}>
+              Add
+            </button>
+          </span>
         }
       >
         {graph.layers.map((l) => (
@@ -1366,6 +1371,9 @@ function PlotInspector({ graph, layer, plot }: { graph: Graph; layer: Layer; plo
             onChange={(_next, change) => {
               // only what was picked goes to each selected plot; a new sheet maps each plot's own columns
               const sheetsNow = st.getState().project.sheets;
+              // names nobody edited follow the new column: the plot's (and its legend entry), and the axis titles
+              const named = automaticNames(st.getState().project, st.getState().project.graphs.find((x) => x.id === graph.id) ?? graph);
+              oneUndoStep(() => {
               upd((p) => {
                 // fit curves, functions and matrix plots read their data another way
                 if (p.type === "fitCurve" || p.type === "function" || isMatrixType(p.type)) return;
@@ -1376,6 +1384,8 @@ function PlotInspector({ graph, layer, plot }: { graph: Graph; layer: Layer; plo
                   const to = sheetsNow.find((s) => s.id === change.sheetId);
                   if (to && p.source.sheetId !== to.id) p.source = remapSourceToSheet(p.source, sheetsNow.find((s) => s.id === p.source.sheetId), to);
                 }
+              });
+              followSourceNames(graph.id, named);
               });
             }}
           />

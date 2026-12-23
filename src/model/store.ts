@@ -1276,6 +1276,67 @@ export function titleOfColumns(sheet: Sheet, cols: Column[]): string | null {
   return sharedAxisTitle(cols) ?? axisTitleFor(cols[0], sheet.columns.indexOf(cols[0]));
 }
 
+/**
+ * What the app itself would call the plots and axes of a figure, from the columns they read: a plot after its Y
+ * column, a Y axis after the columns of its plots, the X axis after the X column when all plots share one. Used to
+ * tell a name nobody edited from one the user typed: when a plot is pointed at another column, names that still
+ * equal these are rewritten for the new column (`followSourceNames`).
+ */
+export function automaticNames(p: Project, graph: Graph): { plots: Map<string, string>; axes: Map<string, string> } {
+  const plots = new Map<string, string>();
+  const axes = new Map<string, string>();
+  for (const l of graph.layers) {
+    const data = l.plots.filter((x) => !x.func && x.type !== "fitCurve");
+    for (const x of data) {
+      const sheet = p.sheets.find((s) => s.id === x.source.sheetId);
+      const i = sheet ? sheet.columns.findIndex((c) => c.id === x.source.yColId) : -1;
+      if (sheet && i >= 0) plots.set(x.id, columnPlotName(sheet.columns[i], i));
+    }
+    for (const key of ["y", "y2"] as const) {
+      const t = titleOfPlots(p, data.filter((x) => (x.yAxis === "y2") === (key === "y2")));
+      if (t) axes.set(`${l.id}:${key}`, t);
+    }
+    const sheet = p.sheets.find((s) => s.id === data[0]?.source.sheetId);
+    const xId = data[0]?.source.xColId;
+    if (sheet && xId && data.every((x) => x.source.sheetId === sheet.id && x.source.xColId === xId)) {
+      const i = sheet.columns.findIndex((c) => c.id === xId);
+      if (i >= 0) axes.set(`${l.id}:x`, axisTitleFor(sheet.columns[i], i));
+    }
+  }
+  return { plots, axes };
+}
+
+/**
+ * After plots of `graphId` were pointed at other columns: plot names and axis titles that were still the automatic
+ * ones (`before`, taken with `automaticNames` ahead of the change) follow the new columns; edited ones stay.
+ */
+export function followSourceNames(graphId: string, before: { plots: Map<string, string>; axes: Map<string, string> }): void {
+  const st = useStore.getState();
+  const g = st.project.graphs.find((x) => x.id === graphId);
+  if (!g) return;
+  const now = automaticNames(st.project, g);
+  const stale = g.layers.some(
+    (l) =>
+      l.plots.some((x) => before.plots.has(x.id) && now.plots.has(x.id) && x.name === before.plots.get(x.id) && x.name !== now.plots.get(x.id)) ||
+      (["x", "y", "y2"] as const).some((k) => {
+        const a = l.axes[k];
+        const key = `${l.id}:${k}`;
+        return !!a && before.axes.has(key) && now.axes.has(key) && a.title === before.axes.get(key) && a.title !== now.axes.get(key);
+      }),
+  );
+  if (!stale) return;
+  st.updateGraph(graphId, (d) => {
+    for (const l of d.layers) {
+      for (const x of l.plots) if (before.plots.has(x.id) && now.plots.has(x.id) && x.name === before.plots.get(x.id)) x.name = now.plots.get(x.id)!;
+      for (const k of ["x", "y", "y2"] as const) {
+        const a = l.axes[k];
+        const key = `${l.id}:${k}`;
+        if (a && before.axes.has(key) && now.axes.has(key) && a.title === before.axes.get(key)) a.title = now.axes.get(key)!;
+      }
+    }
+  });
+}
+
 /** The title of an axis that shows these plots, from their Y columns (null when they read no column, or columns of several sheets). */
 function titleOfPlots(p: Project, plots: Plot[]): string | null {
   const data = plots.filter((x) => !x.func && x.type !== "fitCurve");

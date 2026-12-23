@@ -156,6 +156,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let graph = SubmenuBuilder::new(app, "Graph")
         .item(&item(app, "newGraph", "New Graph", Some("CmdOrCtrl+Shift+N"))?)
         .item(&item(app, "addLayer", "Add Layer", Some("CmdOrCtrl+L"))?)
+        .item(&item(app, "panels", "Panels…", None)?)
         .item(&item(app, "addText", "Add Text", None)?)
         .item(&item(app, "insertFunction", "Insert Function…", None)?)
         .separator()

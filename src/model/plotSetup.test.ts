@@ -28,6 +28,19 @@ describe("error columns", () => {
     expect(xErrorColumnOf(s, s.columns[0].id)).toBe(s.columns[2].id);
     expect(xErrorColumnOf(s, null)).toBeNull();
   });
+  it("gives an error column that names its owner to that column (Length, Force, Length error, Force error)", () => {
+    const s = sheetOf(col("Length", "X", [1, 2]), col("Force", "Y", [1, 2]), col("Length error", "Y", [0.1, 0.1]), col("Force error", "Y", [0.2, 0.2]));
+    expect(yErrorColumnOf(s, 1, true)).toBe(s.columns[3].id);
+    // neither error column is a curve of its own
+    expect(defaultYColumns(s)).toEqual([s.columns[1].id]);
+    // two data columns followed by their errors
+    const t = sheetOf(col("t", "X", [1, 2]), col("A", "Y", [1, 2]), col("B", "Y", [1, 2]), col("A error", "Y", [1, 2]), col("B error", "Y", [1, 2]));
+    expect(yErrorColumnOf(t, 2, true)).toBe(t.columns[4].id);
+    expect(yErrorColumnOf(t, 1, true)).toBeNull(); // B stands between A and its errors: not guessed
+    // an owner that is no column of the sheet: the column before it, as for a bare name
+    const u = sheetOf(col("t", "X", [1, 2]), col("Signal", "Y", [1, 2]), col("Fit error", "Y", [1, 2]));
+    expect(yErrorColumnOf(u, 1, true)).toBe(u.columns[2].id);
+  });
   it("offers a column named SD as the errors of the column before it, and leaves it out of the Y columns", () => {
     const s = sheetOf(col("Dose", "X", [1, 2, 3]), col("Rep 1", "Y", [1, 2, 3]), col("Mean", "Y", [1, 2, 3]), col("SD", "Y", [0.1, 0.2, 0.3]));
     expect(yErrorColumnOf(s, 2)).toBeNull();

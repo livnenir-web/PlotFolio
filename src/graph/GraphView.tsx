@@ -10,6 +10,7 @@ import { canExclude, isExcludedPlot, type ExcludeResult } from "../model/exclude
 import { getPlotData, plotRowIndices } from "./data";
 import { uid, uniqueName } from "../model/defaults";
 import { CANVAS_MARGIN_MM, layoutGraph } from "./layout";
+import { movePanel, withPanelsArranged } from "./panels";
 import { GraphSvg } from "./render/GraphSvg";
 import { smoothPath } from "./paths";
 import { PX_PER_MM_96, ptToMm } from "./units";
@@ -661,6 +662,20 @@ export function GraphView({ graph }: { graph: Graph }) {
     const items = all.filter((it) => "layerId" in it && !follows(it));
     const boxes = items.map((it) => ({ it, b: bboxOf(it) })).filter((x): x is { it: Selection; b: BBox } => !!x.b);
     if (boxes.length < 2) return;
+    if (items.every((it) => it.kind === "layer")) {
+      // panels: measured with their tick labels and titles, and the page widens when the grid needs it (panels.ts)
+      const state = st.getState();
+      const g = state.project.graphs.find((x) => x.id === graph.id);
+      if (!g) return;
+      const made = withPanelsArranged(state.project, g, items.map((it) => (it as { layerId: string }).layerId), gridCols, gridGap);
+      const wider = made.canvas.widthMm !== g.canvas.widthMm || made.canvas.heightMm !== g.canvas.heightMm;
+      state.updateGraph(graph.id, (d) => {
+        d.canvas = made.canvas;
+        d.layers = made.layers;
+      });
+      if (wider) window.setTimeout(() => zoomFit(), 60);
+      return;
+    }
     const cols = Math.max(1, Math.min(boxes.length, Math.round(gridCols)));
     const sorted = [...boxes].sort((a, b) => a.b.y0 - b.b.y0 || a.b.x0 - b.b.x0);
     const x0 = Math.min(...sorted.map((x) => x.b.x0));
@@ -1975,7 +1990,7 @@ export function GraphView({ graph }: { graph: Graph }) {
 
   /** Add copies of layers and objects to the figure (one undo step) and select everything added. */
   const placeCopies = (layers: Layer[], items: ClipItem[], step: number, paste: boolean) => {
-    const copies = prepareLayerCopies(layers, 5 * step);
+    const copies = prepareLayerCopies(layers);
     const pasted: Selection[] = copies.map((l) => ({ kind: "layer", graphId: graph.id, layerId: l.id }));
     // pasted objects go on the first pasted layer (or the selected one); duplicated ones stay on their own layer
     const objects = prepareObjectCopies(items, 3 * step, paste ? copies[0]?.id : undefined);
@@ -1989,8 +2004,8 @@ export function GraphView({ graph }: { graph: Graph }) {
 
   /**
    * Paste the layer clipboard (as a group, one undo step) and the object clipboard, and select everything pasted.
-   * Pasting the same clipboard again on this figure puts each copy one step (5 mm for layers, 3 mm for objects)
-   * further, so copies do not land on top of each other.
+   * Pasted layers go below the figure. Pasting the same object clipboard again on this figure puts each copy one
+   * step (3 mm) further, so copies do not land on top of each other.
    */
   const pasteAll = () => {
     const state = st.getState();
@@ -2015,16 +2030,23 @@ export function GraphView({ graph }: { graph: Graph }) {
     placeCopies(layers, items, 1, false);
   };
 
-  /** Clones of clipboard layers with fresh ids, offset by `off` mm, named uniquely (relative positions kept). */
-  const prepareLayerCopies = (layers: Layer[], off: number): Layer[] => {
+  /**
+   * Clones of clipboard layers with fresh ids, named uniquely, placed below what the figure holds (as Add Layer
+   * does), never on top of the original; their positions relative to each other are kept, and the free labels and
+   * drawings of a layer go with it.
+   */
+  const prepareLayerCopies = (layers: Layer[]): Layer[] => {
     const names = graph.layers.map((x) => x.name);
+    const below = layout.layers.reduce((m, ll) => Math.max(m, ll.layer.frame.yMm + ll.layer.frame.hMm), 0);
+    const top = layers.reduce((m, l) => Math.min(m, l.frame.yMm), Infinity);
+    const dy = layout.layers.length && layers.length ? Math.round((below + 18 - top) * 10) / 10 : 0;
     return layers.map((layer) => {
       const l: Layer = JSON.parse(JSON.stringify(layer));
       l.id = uid();
       renewPlotIds(l, uid);
       l.shapes?.forEach((sh) => (sh.id = uid()));
       l.texts.forEach((t) => (t.id = uid()));
-      l.frame = { ...l.frame, xMm: l.frame.xMm + off, yMm: l.frame.yMm + off };
+      movePanel(l, 0, dy);
       l.name = uniqueName(l.name, names);
       names.push(l.name);
       return l;
@@ -2425,6 +2447,7 @@ export function GraphView({ graph }: { graph: Graph }) {
       }
       items.push(
         { label: "Add layer", onSelect: () => state.setSelection({ kind: "layer", graphId: graph.id, layerId: state.addLayer(graph.id) }) },
+        { label: "Panels…", onSelect: () => useDialogs.getState().setPanelsDialog({ graphId: graph.id }) },
         ...(hiddenCount ? [{ label: hiddenCount > 1 ? `Show the ${hiddenCount} hidden layers` : "Show the hidden layer", onSelect: () => state.updateGraph(graph.id, (g) => g.layers.forEach((l) => setLayerShown(l, true))) }] : []),
         { label: "Paste", shortcut: formatKeys("Mod+V"), disabled: !state.ui.layerClipboard?.length && !state.ui.objectClipboard?.length, onSelect: pasteAll },
         { label: "Select all", shortcut: formatKeys("Mod+A"), onSelect: selectAll },
@@ -2675,8 +2698,8 @@ export function GraphView({ graph }: { graph: Graph }) {
           <div className="toolbar-sep" />
           <input className="input" type="number" min={1} max={12} step={1} value={gridCols} onChange={(e) => setGridCols(Number(e.target.value) || 1)} style={{ width: 44 }} title="Columns of the grid" />
           <span className="hint">×</span>
-          <input className="input" type="number" min={0} step={1} value={gridGap} onChange={(e) => setGridGap(Number(e.target.value) || 0)} style={{ width: 44 }} title="Gap between cells (mm)" />
-          <button className="btn small" title="Arrange the selection on a grid with this many columns and gap, starting at the selection's top-left corner" disabled={multi.length < 1} onClick={arrangeGrid}>
+          <input className="input" type="number" min={0} step={1} value={gridGap} onChange={(e) => setGridGap(Number(e.target.value) || 0)} style={{ width: 44 }} title="Gap between cells (mm): for panels, the white space between their labels" />
+          <button className="btn small" title="Arrange the selection on a grid with this many columns and gap, starting at the selection's top-left corner. Panels are measured with their tick labels and titles, and the page is widened when the grid needs it." disabled={multi.length < 1} onClick={arrangeGrid}>
             Grid
           </button>
           <div className="toolbar-sep" />

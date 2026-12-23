@@ -1,0 +1,216 @@
+// Panels in one step: lay the layers of a figure out on a grid that measures each panel with its tick labels,
+// axis titles, legend and color scale (the gap is the white space between panels), and widen the page when the
+// grid needs it. Used by the Grid button (a selection of layers) and by Graph ▸ Panels… (the whole figure, adding
+// the empty panels that are missing). Pure functions on a graph draft.
+
+import type { Graph, GraphDefaults, Layer, Project, TextItem } from "../model/types";
+import { MAX_CANVAS_MM, newLayer, uid, uniqueName } from "../model/defaults";
+import { shownLayers } from "../model/figure";
+import { CANVAS_MARGIN_MM, layoutLayer, type BBox } from "./layout";
+import { lineHeightMm } from "./units";
+
+const r1 = (v: number) => Math.round(v * 10) / 10;
+
+/**
+ * The box of a panel: its data area with axes, tick labels, titles, legend and color scale, and what is tied to its
+ * axes. Free labels and drawings on the canvas do not count (they move along with the panel instead).
+ */
+export function panelBox(project: Project, layer: Layer): BBox {
+  const free = layer.texts.some((t) => t.coord !== "data") || (layer.shapes ?? []).some((s) => s.coord !== "data");
+  const bare = free ? { ...layer, texts: layer.texts.filter((t) => t.coord === "data"), shapes: (layer.shapes ?? []).filter((s) => s.coord === "data") } : layer;
+  return layoutLayer(project, bare).bbox;
+}
+
+/** Move a panel: its frame and, with it, the free labels and drawings that belong to it. */
+export function movePanel(l: Layer, dx: number, dy: number): void {
+  if (!dx && !dy) return;
+  l.frame.xMm = r1(l.frame.xMm + dx);
+  l.frame.yMm = r1(l.frame.yMm + dy);
+  for (const t of l.texts) {
+    if (t.coord === "data") continue;
+    t.xMm = r1(t.xMm + dx);
+    t.yMm = r1(t.yMm + dy);
+  }
+  for (const s of l.shapes ?? []) {
+    if (s.coord === "data") continue;
+    s.x1 = r1(s.x1 + dx);
+    s.x2 = r1(s.x2 + dx);
+    s.y1 = r1(s.y1 + dy);
+    s.y2 = r1(s.y2 + dy);
+    if (s.points) for (const p of s.points) Object.assign(p, { x: r1(p.x + dx), y: r1(p.y + dy) });
+  }
+}
+
+export interface ArrangeOptions {
+  /** Keep the order of `layerIds` (otherwise reading order of where the panels stand now). */
+  keepOrder?: boolean;
+  /** Room kept free above every data area, in mm (for panel labels). */
+  topRoomMm?: number;
+}
+
+/** Where each panel went: the cell's left edge and its data area's top, for placing panel labels. */
+export interface PanelCell {
+  layerId: string;
+  cellX: number;
+  frameY: number;
+}
+
+/**
+ * Arrange layers on a grid with `cols` columns, starting at the top-left corner of where they stand now. In a
+ * column the data areas line up on their left edges, in a row on their top edges; a column is as wide as its widest
+ * panel with its labels, and `gapMm` is the white space between panels. The page is widened (and, with a fixed
+ * height, made taller) when the grid would run past its edge; it is never made smaller.
+ */
+export function arrangePanels(project: Project, g: Graph, layerIds: string[], cols: number, gapMm: number, opts: ArrangeOptions = {}): PanelCell[] {
+  const picked = layerIds.map((id) => g.layers.find((l) => l.id === id)).filter((l): l is Layer => !!l && !l.hidden);
+  if (!picked.length) return [];
+  let cells = picked.map((l) => ({ l, b: panelBox(project, l) }));
+  if (!opts.keepOrder) cells = [...cells].sort((a, b) => a.b.y0 - b.b.y0 || a.b.x0 - b.b.x0);
+  const n = cells.length;
+  const nc = Math.max(1, Math.min(n, Math.round(cols) || 1));
+  const nr = Math.ceil(n / nc);
+  const gap = Math.max(0, gapMm);
+  const top = opts.topRoomMm ?? 0;
+  let x0 = Infinity;
+  let y0 = Infinity;
+  for (const c of cells) {
+    x0 = Math.min(x0, c.b.x0);
+    y0 = Math.min(y0, c.b.y0 - Math.max(0, top - (c.l.frame.yMm - c.b.y0)));
+  }
+  // a figure whose labels stick out past the page edge starts at the page margin
+  x0 = Math.max(x0, CANVAS_MARGIN_MM);
+  y0 = Math.max(y0, CANVAS_MARGIN_MM);
+  const most = (idx: number[], f: (c: (typeof cells)[number]) => number) => idx.reduce((m, i) => Math.max(m, f(cells[i])), 0);
+  const inCol = (c: number) => cells.map((_, i) => i).filter((i) => i % nc === c);
+  const inRow = (r: number) => cells.map((_, i) => i).filter((i) => Math.floor(i / nc) === r);
+  // per column: room left of the data area, its width, room right of it; per row the same downwards
+  const colL = Array.from({ length: nc }, (_, c) => most(inCol(c), (x) => x.l.frame.xMm - x.b.x0));
+  const colW = Array.from({ length: nc }, (_, c) => most(inCol(c), (x) => x.l.frame.wMm));
+  const colR = Array.from({ length: nc }, (_, c) => most(inCol(c), (x) => x.b.x1 - (x.l.frame.xMm + x.l.frame.wMm)));
+  const rowT = Array.from({ length: nr }, (_, r) => Math.max(top, most(inRow(r), (x) => x.l.frame.yMm - x.b.y0)));
+  const rowH = Array.from({ length: nr }, (_, r) => most(inRow(r), (x) => x.l.frame.hMm));
+  const rowB = Array.from({ length: nr }, (_, r) => most(inRow(r), (x) => x.b.y1 - (x.l.frame.yMm + x.l.frame.hMm)));
+  const colX: number[] = [];
+  const rowY: number[] = [];
+  let x = x0;
+  for (let c = 0; c < nc; c++) {
+    colX.push(x);
+    x += colL[c] + colW[c] + colR[c] + gap;
+  }
+  let y = y0;
+  for (let r = 0; r < nr; r++) {
+    rowY.push(y);
+    y += rowT[r] + rowH[r] + rowB[r] + gap;
+  }
+  const right = x - gap;
+  const bottom = y - gap;
+  const out: PanelCell[] = [];
+  cells.forEach(({ l }, i) => {
+    const c = i % nc;
+    const r = Math.floor(i / nc);
+    movePanel(l, r1(colX[c] + colL[c]) - l.frame.xMm, r1(rowY[r] + rowT[r]) - l.frame.yMm);
+    out.push({ layerId: l.id, cellX: r1(colX[c]), frameY: l.frame.yMm });
+  });
+  const half = (v: number) => Math.min(MAX_CANVAS_MM, Math.ceil(v * 2) / 2);
+  if (right + CANVAS_MARGIN_MM > g.canvas.widthMm) g.canvas.widthMm = half(right + CANVAS_MARGIN_MM);
+  if (!g.canvas.autoHeight && bottom + CANVAS_MARGIN_MM > g.canvas.heightMm) g.canvas.heightMm = half(bottom + CANVAS_MARGIN_MM);
+  return out;
+}
+
+export type PanelLabels = "none" | "a" | "A" | "(a)" | "(A)";
+export const PANEL_LABEL_CHOICES: { value: PanelLabels; label: string }[] = [
+  { value: "none", label: "None" },
+  { value: "a", label: "a, b, c" },
+  { value: "A", label: "A, B, C" },
+  { value: "(a)", label: "(a), (b), (c)" },
+  { value: "(A)", label: "(A), (B), (C)" },
+];
+
+/** The label of the i-th panel (0-based): a … z, then aa, ab … */
+export function panelLabel(i: number, style: PanelLabels): string {
+  if (style === "none") return "";
+  let s = "";
+  for (let k = i; k >= 0; k = Math.floor(k / 26) - 1) s = String.fromCharCode(97 + (k % 26)) + s;
+  if (style === "A" || style === "(A)") s = s.toUpperCase();
+  return style.startsWith("(") ? `(${s})` : s;
+}
+
+/** A free label that reads like a panel label: one or two letters, with or without brackets. */
+const LOOKS_LIKE_LABEL = /^\(?[A-Za-z]{1,2}\)?$/;
+
+export interface PanelsRequest {
+  rows: number;
+  cols: number;
+  gapMm: number;
+  labels: PanelLabels;
+}
+
+/**
+ * Make the figure a grid of `rows` × `cols` panels: the shown layers keep their content and take the first cells in
+ * reading order, empty panels (the size of the first one) are added for the rest, and everything is arranged with
+ * `arrangePanels`. A figure with more panels than cells keeps them all (the grid gets more rows). With `labels`,
+ * every panel gets its letter above the top-left corner of its cell; a letter put there before is rewritten.
+ * Returns the ids of the layers added.
+ */
+export function makePanels(project: Project, g: Graph, req: PanelsRequest, d: GraphDefaults = project.defaults): string[] {
+  const cols = Math.max(1, Math.round(req.cols) || 1);
+  const rows = Math.max(1, Math.round(req.rows) || 1);
+  const have = shownLayers(g)
+    .map((l) => ({ l, b: panelBox(project, l) }))
+    .sort((a, b) => a.b.y0 - b.b.y0 || a.b.x0 - b.b.x0)
+    .map((x) => x.l);
+  const first = have[0];
+  const added: string[] = [];
+  const names = g.layers.map((l) => l.name);
+  const all = [...have];
+  for (let i = have.length; i < rows * cols; i++) {
+    const f = first ? { ...first.frame } : { ...d.frame };
+    const l = newLayer(d, uniqueName(`Layer ${g.layers.length + 1}`, names), f);
+    names.push(l.name);
+    g.layers.push(l);
+    // the layer inside the draft, so later edits reach it
+    all.push(g.layers[g.layers.length - 1]);
+    added.push(l.id);
+  }
+  const style = { ...d.axisTitle, bold: true };
+  const topRoom = req.labels === "none" ? 0 : lineHeightMm(style) + 1;
+  const cells = arrangePanels(
+    project,
+    g,
+    all.map((l) => l.id),
+    cols,
+    req.gapMm,
+    { keepOrder: true, topRoomMm: topRoom },
+  );
+  if (req.labels !== "none") {
+    cells.forEach((cell, i) => {
+      const l = g.layers.find((x) => x.id === cell.layerId)!;
+      const text = panelLabel(i, req.labels);
+      const at = { xMm: cell.cellX, yMm: r1(cell.frameY - 1 - lineHeightMm(style) * 0.25) };
+      const old = l.texts.find((t) => t.coord !== "data" && !t.fitId && LOOKS_LIKE_LABEL.test(t.text.trim()));
+      if (old) Object.assign(old, { text, ...at, anchor: "start", rotation: 0 });
+      else {
+        const t: TextItem = { id: uid(), text, ...at, style: { ...style }, rotation: 0, anchor: "start" };
+        l.texts.push(t);
+      }
+    });
+  }
+  return added;
+}
+
+const copyOf = (g: Graph): Graph => JSON.parse(JSON.stringify(g));
+
+/** `arrangePanels` on a copy: the graph to store (canvas and layers), the given one is not changed. */
+export function withPanelsArranged(project: Project, graph: Graph, layerIds: string[], cols: number, gapMm: number): Graph {
+  const g = copyOf(graph);
+  arrangePanels(project, g, layerIds, cols, gapMm);
+  // the layers were measured and then moved: copy again, so no layout cached for a measured object is met later
+  return copyOf(g);
+}
+
+/** `makePanels` on a copy: the graph to store and the ids of the layers added. */
+export function withPanels(project: Project, graph: Graph, req: PanelsRequest): { graph: Graph; added: string[] } {
+  const g = copyOf(graph);
+  const added = makePanels(project, g, req);
+  return { graph: copyOf(g), added };
+}

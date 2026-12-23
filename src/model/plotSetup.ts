@@ -21,17 +21,49 @@ const ERROR_NAME =
 export const looksLikeErrorColumn = (c: Column): boolean => hasNumbers(c) && ERROR_NAME.test(c.longName.trim());
 
 /**
+ * The column an error column names as its owner: "Force error" → "force", "SD of Mean" → "mean". Null for a bare
+ * name (SD, SEM, Error), which belongs to the column before it.
+ */
+export function errorOwnerName(c: Column): string | null {
+  const name = c.longName.trim();
+  const tail = /^(.*\S)[ _-](?:sd|sem|stdev|std|err|error)$/i.exec(name);
+  if (tail) return tail[1].trim().toLowerCase();
+  const head = /^(?:sd|sem|se|std|stdev|err|error) (?:of|for) (.+)$/i.exec(name);
+  return head ? head[1].trim().toLowerCase() : null;
+}
+
+const sameName = (c: Column, owner: string) => c.longName.trim().toLowerCase() === owner;
+
+/**
  * The column that holds the Y errors of the column at `yIdx`: the nearest following column marked "Y error", before
- * the next data column. With `byName`, a following Y column named like errors (SD, SEM …) counts too.
+ * the next data column. With `byName`, a following Y column named like errors (SD, SEM …) counts too; one that names
+ * its owner ("Force error") goes to that column, never to another one that happens to stand before it.
  */
 export function yErrorColumnOf(sheet: Sheet, yIdx: number, byName = false): string | null {
+  const me = sheet.columns[yIdx];
+  let first: Column | null = null;
   for (let i = yIdx + 1; i < sheet.columns.length; i++) {
     const c = sheet.columns[i];
-    if (c.designation === "yErr") return c.id;
+    if (c.designation === "yErr") return first ? first.id : c.id;
     if (c.designation === "xErr" || c.designation === "label" || c.designation === "none") continue;
-    return byName && c.designation === "Y" && looksLikeErrorColumn(c) ? c.id : null;
+    if (!(byName && c.designation === "Y" && looksLikeErrorColumn(c))) break;
+    // a run of error columns after the data (Length, Force, Length error, Force error): take the one that names this column
+    const owner = errorOwnerName(c);
+    if (owner && me && sameName(me, owner)) return c.id;
+    if (!first) {
+      const others = owner !== null && sheet.columns.some((o) => o !== c && o !== me && sameName(o, owner));
+      if (others) continue; // it says whose errors it holds, and that is another column
+      first = c;
+    }
   }
-  return null;
+  return first ? first.id : null;
+}
+
+/** With errors named after their columns: is this Y column the errors of an X column ("Length error" beside the X column "Length")? */
+export function isErrorOfX(sheet: Sheet, c: Column): boolean {
+  if (c.designation !== "Y" || !looksLikeErrorColumn(c)) return false;
+  const owner = errorOwnerName(c);
+  return owner !== null && sheet.columns.some((o) => o.designation === "X" && sameName(o, owner));
 }
 
 /** The column that holds the X errors of an X column: the nearest following column marked "X error", before the next X column. */
@@ -51,6 +83,8 @@ export function defaultYColumns(sheet: Sheet): string[] {
   const asError = new Set<string>();
   sheet.columns.forEach((c, i) => {
     if (c.designation !== "Y" || asError.has(c.id)) return;
+    // the errors of the X column are not a curve either
+    if (isErrorOfX(sheet, c)) return void asError.add(c.id);
     const e = yErrorColumnOf(sheet, i, true);
     if (e) asError.add(e);
   });

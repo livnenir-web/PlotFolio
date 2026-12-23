@@ -20,7 +20,8 @@ export function installShortcutKeys(only?: Set<string>): () => void {
     const combo = comboOf(e);
     if (!combo) return;
     const target = e.target as HTMLElement | null;
-    const typing = !!target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable);
+    // the animation timeline is a slider, not a field: with the focus on it the keys still play and step
+    const typing = !!target && !target.classList?.contains("anim-scrub") && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable);
     // AltGr (Ctrl+Alt on Windows keyboards) types letters such as ś or @: in a text field it is never a shortcut
     if (typing && !IS_MAC && e.getModifierState?.("AltGraph")) return;
     const st = useStore.getState();

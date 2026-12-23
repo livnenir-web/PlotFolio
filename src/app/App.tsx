@@ -36,6 +36,7 @@ import { StartScreen, useShowStart } from "./StartScreen";
 import { ClosePrompt } from "./ClosePrompt";
 import { TooltipLayer } from "../ui/Tooltip";
 import { FunctionDialog } from "../graph/FunctionDialog";
+import { PanelsDialog } from "../graph/PanelsDialog";
 import { installCloseGuard } from "./closeGuard";
 import { keyHint } from "./shortcuts";
 
@@ -59,6 +60,7 @@ export default function App() {
   const compare = useDialogs((s) => s.compare);
   const stats = useDialogs((s) => s.stats);
   const functionDialog = useDialogs((s) => s.functionDialog);
+  const panelsDialog = useDialogs((s) => s.panelsDialog);
   const projectName = useStore((s) => s.project.name);
   const dirty = useStore((s) => s.dirty);
   const showStart = useShowStart();
@@ -271,6 +273,7 @@ export default function App() {
       <ClosePrompt />
       <TooltipLayer />
       {functionDialog && <FunctionDialog graphId={functionDialog.graphId} layerId={functionDialog.layerId} />}
+      {panelsDialog && <PanelsDialog graphId={panelsDialog.graphId} />}
       {analysis && <AnalysisDialog key={analysis.op + analysis.sheetId} op={analysis.op} sheetId={analysis.sheetId} />}
       {curveAnalysis && <CurveAnalysisDialog key={curveAnalysis.op + curveAnalysis.graphId} {...curveAnalysis} />}
       {compare && <CompareDialog key={(compare.sheetId ?? "") + (compare.graphId ?? "")} init={compare} />}

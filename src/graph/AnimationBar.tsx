@@ -72,6 +72,10 @@ export function AnimationBar({ graph }: { graph: Graph }) {
         step={1}
         value={frame}
         title="Drag to move through the animation. Left and right arrows step one frame."
+        // the Mac app's engine does not focus a slider on a click (it even takes the focus away on the press), and
+        // without focus the arrow keys never reach it: focus it once the click or drag is over
+        onPointerUp={(e) => e.currentTarget.focus()}
+        onClick={(e) => e.currentTarget.focus()}
         onChange={(e) => pb().seek(graph.id, Number(e.target.value))}
       />
       <span className="anim-time" title="Time and frame on screen">

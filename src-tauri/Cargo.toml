@@ -1,6 +1,6 @@
 [package]
 name = "plotfolio"
-version = "0.5.4"
+version = "0.5.5"
 license = "MIT"
 description = "Origin-style plotting and data analysis"
 authors = ["Nir Livne"]

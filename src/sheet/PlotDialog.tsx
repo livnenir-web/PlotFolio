@@ -10,7 +10,7 @@ import { isMatrixType } from "../graph/inspector/PlotSourceFields";
 import { defaultMatrixSource } from "../graph/matrix";
 import { PLOT_KINDS, PLOT_KIND_GROUPS, plotKind } from "../graph/plotKinds";
 import { PlotKindIcon } from "./PlotKindIcon";
-import { previewGraph } from "./plotPreview";
+import { LONG_RECORDING_ROWS, previewGraph, previewSample, sheetRows } from "./plotPreview";
 import { layoutGraph } from "../graph/layout";
 import { GraphSvg } from "../graph/render/GraphSvg";
 import { defaultYColumns, groupColumns, hasNumbers, inSheetOrder, isTextColumn, yErrorColumnOf } from "../model/plotSetup";
@@ -71,7 +71,8 @@ export function PlotDialog({ sheetId }: { sheetId: string }) {
   const [xId, setXId] = useState<string>(initialX);
   const [zId, setZId] = useState<string>("");
   const [layoutMode, setLayoutMode] = useState<"block" | "xyz">("block");
-  const [kindId, setKindId] = useState("scatter");
+  // a long recording is a line: 200 000 symbols are a slow, solid band
+  const [kindId, setKindId] = useState(() => (sheet && sheetRows(sheet) > LONG_RECORDING_ROWS ? "line" : "scatter"));
   const [splitId, setSplitId] = useState<string>(longFormat?.byId ?? "");
   const [repeats, setRepeats] = useState<"mean" | "points">("mean");
   const kind = plotKind(kindId);
@@ -125,6 +126,8 @@ export function PlotDialog({ sheetId }: { sheetId: string }) {
   const targetGraph = graphs.find((g) => g.id === target);
   const [layerId, setLayerId] = useState<string>("new");
 
+  // a long sheet is previewed from a sample of its rows (matrix kinds read rows as a grid and keep them all)
+  const sample = useMemo(() => (sheet ? previewSample(project, sheet) : null), [project, sheet]);
   // the figure these choices would give, drawn from the real columns (never added to the project)
   const preview = useMemo(() => {
     if (!sheet) return null;
@@ -145,14 +148,15 @@ export function PlotDialog({ sheetId }: { sheetId: string }) {
         });
         return g ? layoutGraph(split.project, g) : null;
       }
-      const g = previewGraph(project, sheet, { kind, yIds, xId: xId || null, zId: zId || null, matrixMode: layoutMode, yErr, rightAxis });
-      return g ? layoutGraph(project, g) : null;
+      const from = sample && !isMatrixType(kind.type) ? sample : { project, sheet };
+      const g = previewGraph(from.project, from.sheet, { kind, yIds, xId: xId || null, zId: zId || null, matrixMode: layoutMode, yErr, rightAxis });
+      return g ? layoutGraph(from.project, g) : null;
     } catch {
       return null;
     }
     // yErr is rebuilt on every render: its text stands in for it
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project, sheet, kind, yIds, xId, zId, layoutMode, yErrKey, splitOn, split, rightKey]);
+  }, [project, sheet, sample, kind, yIds, xId, zId, layoutMode, yErrKey, splitOn, split, rightKey]);
 
   if (!sheet) return null;
   const matrix = isMatrixType(type);

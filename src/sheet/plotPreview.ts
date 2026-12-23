@@ -116,3 +116,29 @@ export function previewGraph(project: Project, sheet: Sheet, c: PlotChoice): Gra
   }
   return g;
 }
+
+/** Above this many rows the dialog's preview is drawn from a sample of the rows, and Line is offered first. */
+export const PREVIEW_ROWS = 4000;
+export const LONG_RECORDING_ROWS = 5000;
+
+/** The longest column of a sheet. */
+export const sheetRows = (sheet: Sheet): number => sheet.columns.reduce((m, c) => Math.max(m, c.values.length), 0);
+
+/**
+ * The sheet to draw a preview from: a long sheet is sampled evenly (every k-th row, the last one kept), so a
+ * 200 000-row recording does not put 200 000 symbols into a picture 300 px wide. Only for the preview: the figure
+ * that Plot makes reads every row. Returns the given project and sheet when the sheet is short.
+ */
+export function previewSample(project: Project, sheet: Sheet): { project: Project; sheet: Sheet } {
+  const n = sheetRows(sheet);
+  if (n <= PREVIEW_ROWS) return { project, sheet };
+  const k = Math.ceil(n / (PREVIEW_ROWS / 2));
+  const pick = <T,>(v: T[]): T[] => {
+    const out: T[] = [];
+    for (let i = 0; i < v.length; i += k) out.push(v[i]);
+    if (v.length && (v.length - 1) % k !== 0) out.push(v[v.length - 1]);
+    return out;
+  };
+  const thin: Sheet = { ...sheet, columns: sheet.columns.map((c) => ({ ...c, values: pick(c.values) })) };
+  return { project: { ...project, sheets: project.sheets.map((s) => (s.id === sheet.id ? thin : s)) }, sheet: thin };
+}
