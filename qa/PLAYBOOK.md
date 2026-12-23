@@ -1,6 +1,6 @@
 # PlotFolio morning run — playbook
 
-Every morning at 07:00 a scheduled Claude session tests PlotFolio and shows Nir a page with the **three changes
+Three mornings a week (Monday, Wednesday and Friday at 07:00; Nir's choice of 2026-12-23, daily before that) a scheduled Claude session tests PlotFolio and shows Nir a page with the **three changes
 that would improve the app most**, plus a short list of confirmed bugs. Nir replies with the numbers he approves.
 The same session then builds them, checks them, commits, pushes and releases.
 
@@ -64,7 +64,7 @@ Everything a run produces goes under `qa/runs/<date>/` (date as `YYYY-MM-DD`, lo
 4. **Start three agents at once** (Nir's choice of 2026-12-21, after the first run with six cost 11% of his week),
    one per area, in a single message. The six areas of `qa/areas.json` are covered in two halves on alternating
    mornings: *import, figure, journey* and *plot, analysis, export*. Take the half that was tested less recently
-   (`log.mjs coverage`; when in doubt, the one not tested yesterday). Give each the brief below,
+   (`log.mjs coverage`; when in doubt, the one not tested in the previous run). Give each the brief below,
    filled in with: the date and run folder, the server URL, the ten or so features of its area that were tested
    least recently, the items of its area already in the log (so it does not report them as new), and the items
    fixed in the last 14 days to check again.
@@ -91,7 +91,7 @@ Everything a run produces goes under `qa/runs/<date>/` (date as `YYYY-MM-DD`, lo
    that is his weekly budget; the per-model figure overstates it and must not be used for the alert) (if a figure
    reset during the run, record nothing and say so). `node qa/lib/log.mjs usage add <percent>`. If the result
    says `overLimit: true`, put this first in `notes` and in the chat message: the morning runs are above 10% of
-   the weekly allowance, with the numbers, and the offer to run less often (every second day, or weekdays only).
+   the weekly allowance, with the numbers, and the offer to run less often (twice a week).
 10. **Show it.** Send `qa/runs/<date>/report.html` with `SendUserFile` (display `render`). Mark the three as
     shown: `log.mjs set <id> status=shown`, and the reminders on the page: `log.mjs reminders mentioned <id> …`.
     Stop the server. **Always state the usage** (Nir, 2026-12-22: keep track and remind him, every morning,
@@ -102,7 +102,7 @@ Everything a run produces goes under `qa/runs/<date>/` (date as `YYYY-MM-DD`, lo
 
 ### Brief for each testing agent
 
-> You are testing PlotFolio, a plotting app for researchers, as one of three testers in its daily check.
+> You are testing PlotFolio, a plotting app for researchers, as one of three testers in its regular check.
 > Project folder: `<absolute path>`. Read "For the testing agents" in `qa/PLAYBOOK.md` and the comment block at
 > the top of `qa/lib/app.mjs` before you start.
 >

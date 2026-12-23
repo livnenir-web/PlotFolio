@@ -229,7 +229,7 @@ browser on any computer; it cannot show the Windows title bar, file dialogs or w
 
 ### Morning tests (`qa/`)
 
-A scheduled session tests the app every morning and proposes the three most useful changes; `qa/PLAYBOOK.md` is
+A scheduled session tests the app three mornings a week (Monday, Wednesday, Friday) and proposes the three most useful changes; `qa/PLAYBOOK.md` is
 its procedure. The same tools serve any change: `qa/lib/app.mjs` drives the dev build in an invisible browser
 (Playwright, WebKit by default; real screenshots, the app's own export code, no window on screen) on a server
 of its own (`node qa/lib/server.mjs start`, port 1431), and `node qa/data/generate.mjs` writes experiment-like
