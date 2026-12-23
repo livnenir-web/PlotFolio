@@ -84,20 +84,71 @@ function evalModel(def: FitFunctionDef, p: number[], x: number[]): number[] {
   return x.map((xv) => def.fn(xv, p));
 }
 
-/** Numerical Jacobian ∂f(x_i)/∂p_k (central differences). */
-function jacobian(def: FitFunctionDef, p: number[], x: number[], free: boolean[]): Matrix {
+/** Largest absolute value in a list (0 when empty or not finite). */
+function maxAbs(v: number[]): number {
+  let m = 0;
+  for (const a of v) {
+    const b = Math.abs(a);
+    if (b > m && Number.isFinite(b)) m = b;
+  }
+  return m;
+}
+
+/**
+ * Numerical Jacobian ∂f(x_i)/∂p_k (central differences). The step starts at the usual |p|·1e-6 (at least 1e-8) and
+ * is then fitted to the data, so the result does not depend on the units the data is written in: a step that moves
+ * the curve by more than a thousandth of its size (a lifetime of 7e-9 with a step of 1e-8), or to a value that is not
+ * a number, is made smaller; a step too small to change the curve at all (rounding) is made larger. `size` is the
+ * size of the y values, when the caller knows it.
+ */
+function jacobian(def: FitFunctionDef, p: number[], x: number[], free: boolean[], size = 0): Matrix {
   const n = x.length;
   const m = p.length;
   const J = Matrix.zeros(n, m);
+  const f0 = evalModel(def, p, x);
+  const S = Math.max(maxAbs(f0), size);
+  const at = (k: number, v: number) => {
+    const q = [...p];
+    q[k] = v;
+    return evalModel(def, q, x);
+  };
+  /** Largest change of the curve; Infinity when a value is not a number. */
+  const change = (f: number[]) => {
+    let c = 0;
+    for (let i = 0; i < n; i++) {
+      const d = Math.abs(f[i] - f0[i]);
+      if (!Number.isFinite(d)) return Number.isFinite(f0[i]) ? Infinity : c;
+      if (d > c) c = d;
+    }
+    return c;
+  };
   for (let k = 0; k < m; k++) {
     if (!free[k]) continue;
-    const h = Math.max(Math.abs(p[k]) * 1e-6, 1e-8);
-    const pp = [...p];
-    const pm = [...p];
-    pp[k] += h;
-    pm[k] -= h;
-    const fp = evalModel(def, pp, x);
-    const fm = evalModel(def, pm, x);
+    const h0 = Math.max(Math.abs(p[k]) * 1e-6, 1e-8);
+    let h = h0;
+    let fp = at(k, p[k] + h);
+    let c = change(fp);
+    if (S > 0 && c > 1e-3 * S) {
+      // too large for this curve: shrink, but never below what rounding of p allows
+      const least = Math.abs(p[k]) * 1e-10;
+      for (let i = 0; i < 200 && c > 1e-3 * S && h / 100 >= least && h / 100 > 0; i++) {
+        h /= 100;
+        fp = at(k, p[k] + h);
+        c = change(fp);
+      }
+    } else if (c === 0) {
+      // lost in rounding: grow; a parameter that truly changes nothing keeps the usual step
+      for (let i = 0; i < 12 && c === 0; i++) {
+        h *= 100;
+        fp = at(k, p[k] + h);
+        c = change(fp);
+      }
+      if (c === 0 || (S > 0 && c > 1e-3 * S)) {
+        h = h0;
+        fp = at(k, p[k] + h);
+      }
+    }
+    const fm = at(k, p[k] - h);
     for (let i = 0; i < n; i++) J.set(i, k, (fp[i] - fm[i]) / (2 * h));
   }
   return J;
@@ -237,7 +288,7 @@ function finish(def: FitFunctionDef, p: number[], data: FitData, w: number[], fr
   const cov: number[][] = Array.from({ length: m }, () => new Array(m).fill(0));
   let diagnosis: Diagnosis = { undetermined: [] };
   if (freeIdx.length) {
-    const J = jacobian(def, p, data.x, free);
+    const J = jacobian(def, p, data.x, free, maxAbs(data.y));
     const Jf = new Matrix(n, freeIdx.length);
     for (let i = 0; i < n; i++) freeIdx.forEach((k, c) => Jf.set(i, c, J.get(i, k) * Math.sqrt(w[i])));
     const JtJ = Jf.transpose().mmul(Jf);
@@ -250,8 +301,9 @@ function finish(def: FitFunctionDef, p: number[], data: FitData, w: number[], fr
         sing.live.forEach((a, i) => sing.live.forEach((b2, j) => (cov[freeIdx[a]][freeIdx[b2]] = (pinv.get(i, j) / (sing.d[a] * sing.d[b2])) * reducedChi2)));
       }
     } else {
-      const covFree = safeInverse(JtJ).mul(reducedChi2);
-      freeIdx.forEach((k, a) => freeIdx.forEach((l, b) => (cov[k][l] = covFree.get(a, b))));
+      // inverted with unit diagonal, so parameters of very different sizes (1e-9 s beside 100 counts) keep their digits
+      const inv = safeInverse(scaled(JtJ, sing.live, sing.d));
+      sing.live.forEach((a, i) => sing.live.forEach((b2, j) => (cov[freeIdx[a]][freeIdx[b2]] = (inv.get(i, j) / (sing.d[a] * sing.d[b2])) * reducedChi2)));
     }
     diagnosis = diagnose(sing, freeIdx, def.params, p, cov);
   }
@@ -379,7 +431,26 @@ function fitCurveOn(def: FitFunctionDef, data: FitData, guess: number[], opts: F
   if (n < 2) throw new Error(opts.scale === "log" ? "Need at least two data points with y above zero for a fit on the log scale" : opts.weighted && data.sigma ? "Need at least two data points with a Y error" : "Need at least two data points");
   const free = def.params.map((_, i) => !(opts.fixed?.[i] ?? false));
   const w = weightsOf(data, opts.weighted);
-  if (def.linear && def.basis) return fitLinear(def, data, w, free, guess);
+  if (def.linear && def.basis) {
+    // values near the ends of what a number can hold (1e300, 1e-300): their squares overflow or vanish, so the fit
+    // is made on y divided by its size and converted back (exact for a model linear in its parameters)
+    const s = maxAbs(data.y);
+    if (s > 1e100 || (s > 0 && s < 1e-100)) {
+      const unit: FitData = { x: data.x, y: data.y.map((v) => v / s), ...(data.sigma ? { sigma: data.sigma.map((v) => v / s) } : {}) };
+      const r = fitLinear(def, unit, weightsOf(unit, opts.weighted), free, guess.map((g) => g / s));
+      const weightedFit = !!(opts.weighted && data.sigma);
+      return {
+        ...r,
+        params: r.params.map((v) => v * s),
+        errors: r.errors.map((v) => v * s),
+        cov: r.cov.map((row) => row.map((v) => v * s * s)),
+        residuals: r.residuals.map((v) => v * s),
+        fitted: r.fitted.map((v) => v * s),
+        ...(weightedFit ? {} : { chi2: r.chi2 * s * s, reducedChi2: r.reducedChi2 * s * s }),
+      };
+    }
+    return fitLinear(def, data, w, free, guess);
+  }
 
   let p = guess.map((g) => (Number.isFinite(g) ? g : 1));
   let f = evalModel(def, p, data.x);
@@ -392,6 +463,7 @@ function fitCurveOn(def: FitFunctionDef, data: FitData, guess: number[], opts: F
     if (!Number.isFinite(chi2)) throw new Error(opts.scale === "log" ? "On the log scale the function must be positive at every point: change the initial values, or fit on the linear scale" : "The function is not finite at the initial parameters");
   }
   let lambda = 1e-3;
+  const ySize = maxAbs(data.y);
   const maxIter = opts.maxIterations ?? 300;
   let converged = false;
   let iter = 0;
@@ -400,7 +472,7 @@ function fitCurveOn(def: FitFunctionDef, data: FitData, guess: number[], opts: F
   if (nf === 0) return finish(def, p, data, w, free, 0, true);
 
   for (iter = 0; iter < maxIter; iter++) {
-    const J = jacobian(def, p, data.x, free);
+    const J = jacobian(def, p, data.x, free, ySize);
     // A = JᵀWJ, g = JᵀW r
     const A = Matrix.zeros(nf, nf);
     const g = Matrix.zeros(nf, 1);
@@ -412,13 +484,21 @@ function fitCurveOn(def: FitFunctionDef, data: FitData, guess: number[], opts: F
         for (let b = 0; b < nf; b++) A.set(a, b, A.get(a, b) + w[i] * Ja * J.get(i, freeIdx[b]));
       }
     }
+    const dA = Array.from({ length: nf }, (_, a) => {
+      const d = Math.sqrt(A.get(a, a));
+      return d > 0 && Number.isFinite(d) ? d : 1;
+    });
+    const gS = Matrix.zeros(nf, 1);
+    for (let a = 0; a < nf; a++) gS.set(a, 0, g.get(a, 0) / dA[a]);
     let improved = false;
     for (let attempt = 0; attempt < 30; attempt++) {
-      const Ad = A.clone();
-      for (let a = 0; a < nf; a++) Ad.set(a, a, Ad.get(a, a) * (1 + lambda) + 1e-30);
+      // solved with unit diagonal (Marquardt's scaling), so the step does not depend on the units of the parameters
+      const Ad = new Matrix(nf, nf);
+      for (let a = 0; a < nf; a++) for (let b = 0; b < nf; b++) Ad.set(a, b, A.get(a, b) / (dA[a] * dA[b]) + (a === b ? lambda : 0));
       let delta: Matrix;
       try {
-        delta = safeInverse(Ad).mmul(g);
+        delta = safeInverse(Ad).mmul(gS);
+        for (let a = 0; a < nf; a++) delta.set(a, 0, delta.get(a, 0) / dA[a]);
       } catch {
         lambda *= 10;
         continue;
@@ -430,7 +510,11 @@ function fitCurveOn(def: FitFunctionDef, data: FitData, guess: number[], opts: F
       if (Number.isFinite(chi2New) && chi2New <= chi2) {
         const rel = (chi2 - chi2New) / Math.max(chi2, 1e-300);
         let step = 0;
-        freeIdx.forEach((k, a) => (step = Math.max(step, Math.abs(delta.get(a, 0)) / Math.max(Math.abs(p[k]), 1e-12))));
+        // relative to the parameter itself, whatever its size
+        freeIdx.forEach((k, a) => {
+          const size = Math.max(Math.abs(p[k]), Math.abs(pNew[k]));
+          if (size > 0) step = Math.max(step, Math.abs(delta.get(a, 0)) / size);
+        });
         p = pNew;
         f = fNew;
         chi2 = chi2New;
@@ -561,17 +645,10 @@ export function predictWithBand(def: FitFunctionDef, params: number[], cov: numb
   const upper: number[] = [];
   const predLower: number[] = [];
   const predUpper: number[] = [];
-  for (const x of xs) {
-    const fx = def.fn(x, params);
-    const grad: number[] = [];
-    for (let k = 0; k < m; k++) {
-      const h = Math.max(Math.abs(params[k]) * 1e-6, 1e-8);
-      const pp = [...params];
-      const pm = [...params];
-      pp[k] += h;
-      pm[k] -= h;
-      grad.push((def.fn(x, pp) - def.fn(x, pm)) / (2 * h));
-    }
+  const J = jacobian(def, params, xs, params.map(() => true));
+  for (let i = 0; i < xs.length; i++) {
+    const fx = def.fn(xs[i], params);
+    const grad = J.getRow(i);
     let v = 0;
     for (let a = 0; a < m; a++) for (let b = 0; b < m; b++) v += grad[a] * cov[a][b] * grad[b];
     const half = t * Math.sqrt(Math.max(0, v));

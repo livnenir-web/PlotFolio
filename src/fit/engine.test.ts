@@ -305,3 +305,66 @@ describe("start values", () => {
     expect(def.guess(dose, [...resp].reverse())[3]).toBe(-1);
   });
 });
+
+describe("fits do not depend on the units of the data", () => {
+  // the same curve written in other units must give the same parameters times the unit factor (B-0028, 2026-12-23)
+  const noise = (i: number) => Math.sin(i * 12.9898) * 0.5 + Math.sin(i * 78.233) * 0.5;
+  const xs = Array.from({ length: 121 }, (_, i) => i * 0.5);
+  const cases: { id: string; x: number[]; y: number[]; xPow: number[]; yPow: number[] }[] = [
+    // xPow / yPow: how each parameter scales with the x and y units
+    { id: "expDecay", x: xs, y: xs.map((v, i) => 15 + 120 * Math.exp(-v / 8.5) + 2 * noise(i)), xPow: [0, 0, 1], yPow: [1, 1, 0] },
+    { id: "gaussian", x: xs, y: xs.map((v, i) => 5 + 80 * Math.exp(-((v - 30) ** 2) / (2 * 6 ** 2)) + 1.5 * noise(i)), xPow: [], yPow: [] },
+    { id: "lorentzian", x: xs, y: xs.map((v, i) => 5 + 80 / (1 + ((v - 30) / 4) ** 2) + 1.5 * noise(i)), xPow: [], yPow: [] },
+    { id: "sine", x: xs, y: xs.map((v, i) => 3 + 2 * Math.sin((2 * Math.PI * v) / 11 + 0.4) + 0.2 * noise(i)), xPow: [], yPow: [] },
+    { id: "doseResponse", x: xs.slice(1).map((v) => 10 ** (v / 15 - 1)), y: xs.slice(1).map((v, i) => 3 + 97 / (1 + (32 / 10 ** (v / 15 - 1)) ** 1.4) + 1.5 * noise(i)), xPow: [], yPow: [] },
+  ];
+  const factors = [1e-12, 1e-9, 1e-6, 1e-3, 1e3, 1e6, 1e12];
+  for (const c of cases) {
+    it(`${c.id}: same result from 1e-12 to 1e12 in x and y, and for y × 1e-30`, () => {
+      const def = byId(c.id);
+      const ref = fitCurve(def, { x: c.x, y: c.y }, def.guess(c.x, c.y));
+      expect(ref.converged).toBe(true);
+      expect(ref.rSquared).toBeGreaterThan(0.98);
+      const variants: [number, number][] = [...factors.map((k): [number, number] => [k, 1]), ...factors.map((k): [number, number] => [1, k]), [1e-9, 1e-15], [1e6, 1e12], [1, 1e-30]];
+      for (const [kx, ky] of variants) {
+        const x = c.x.map((v) => v * kx);
+        const y = c.y.map((v) => v * ky);
+        const r = fitCurve(def, { x, y }, def.guess(x, y));
+        const tag = `${c.id} x×${kx} y×${ky}`;
+        expect(r.converged, tag).toBe(true);
+        expect(r.message, tag).toBeUndefined();
+        expect(r.warning, tag).toBeUndefined();
+        expect(Math.abs(r.rSquared - ref.rSquared), tag).toBeLessThan(1e-7);
+        // the curve itself, in the original units
+        const back = r.fitted.map((v) => v / ky);
+        for (let i = 0; i < back.length; i += 7) expect(Math.abs(back[i] - ref.fitted[i]), tag).toBeLessThan(1e-5 * Math.max(1, Math.abs(ref.fitted[i])));
+        // relative errors of the parameters do not depend on units (skip parameters that are zero within their error)
+        r.params.forEach((p, k) => {
+          const a = r.errors[k] / Math.abs(p);
+          const b = ref.errors[k] / Math.abs(ref.params[k]);
+          if (b < 0.2) expect(Math.abs(a - b), `${tag} ${def.params[k]}`).toBeLessThan(0.02 * b + 1e-9);
+        });
+        if (c.xPow.length) r.params.forEach((p, k) => expect(Math.abs(p / (kx ** c.xPow[k] * ky ** c.yPow[k]) - ref.params[k]), `${tag} ${def.params[k]}`).toBeLessThan(1e-4 * Math.abs(ref.params[k])));
+      }
+    });
+  }
+});
+
+describe("linear fits of extreme values", () => {
+  it("gives the same relative errors and R² for y × 1e300 and y × 1e-300", () => {
+    const def = byId("linear");
+    const x = [1, 2, 3, 4, 5, 6];
+    const y0 = [2.1, 3.9, 6.2, 7.8, 10.1, 11.7];
+    const ref = fitCurve(def, { x, y: y0 }, def.guess(x, y0));
+    for (const k of [1e300, 1e-300]) {
+      const y = y0.map((v) => v * k);
+      const r = fitCurve(def, { x, y }, def.guess(x, y));
+      expect(r.rSquared).toBeCloseTo(ref.rSquared, 10);
+      r.params.forEach((p, i) => {
+        expect(p / k).toBeCloseTo(ref.params[i], 8);
+        expect(r.errors[i] / k).toBeCloseTo(ref.errors[i], 8);
+        expect(r.errors[i]).toBeGreaterThan(0);
+      });
+    }
+  });
+});
