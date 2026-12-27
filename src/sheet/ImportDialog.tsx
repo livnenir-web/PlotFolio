@@ -25,6 +25,8 @@ export function ImportDialog({ source }: { source: ImportSource }) {
   }, [rows, source.workbook]);
 
   const nCols = rows.reduce((m, r) => Math.max(m, r.length), 0);
+  // rows above the data that become neither names nor units: said, so that no row goes missing unseen
+  const leftOut = rows.slice(0, Math.max(0, opts.firstDataRow - 1)).filter((_, i) => i + 1 !== opts.headerRow && i + 1 !== opts.unitsRow).length;
   const matrixHeader = opts.headerRow > 0 && opts.unitsRow === 0 && isMatrixHeader(rows, opts.headerRow);
   const preview = rows.slice(0, 30);
 
@@ -96,6 +98,12 @@ export function ImportDialog({ source }: { source: ImportSource }) {
       </div>
       <div className="note" style={{ marginTop: 8 }} title="The first column becomes X, the rest Y; change that later from the menu of a column header.">
         {rows.length} rows × {nCols} columns
+        {leftOut > 0 && (
+          <span title="The gray rows of the preview, above the first data row, are not imported. Set First data row lower to keep them.">
+            {" "}
+            · {leftOut} {leftOut === 1 ? "row" : "rows"} above the data left out
+          </span>
+        )}
         {matrixHeader && (
           <span title="The corner cell is empty, the rest of this row are rising or falling numbers and the first column holds numbers too: the file looks like a matrix with its X values in this row and its Y values in the first column. The X values become the column names, and a heatmap, contour plot or 3D surface reads X from them. If the row is data after all, set Header row to 0 and First data row to this row.">
             {" "}

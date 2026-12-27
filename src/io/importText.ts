@@ -26,6 +26,8 @@ export const defaultTextImportOptions: TextImportOptions = {
 export interface ParsedTable {
   rows: string[][];
   delimiter: string;
+  /** rows (0-based) that a blank line stood above; the blank lines themselves are not in `rows` */
+  breaks: number[];
 }
 
 /**
@@ -42,23 +44,52 @@ export function stripLeadingComments(text: string): string {
   return k === 0 ? text : lines.slice(k).join("\n");
 }
 
-export function parseDelimited(text: string, delimiter: TextImportOptions["delimiter"]): ParsedTable {
-  const clean = stripLeadingComments(text.replace(/^﻿/, ""));
-  const res = Papa.parse<string[]>(clean, {
-    delimiter: delimiter === "auto" ? "" : delimiter,
-    delimitersToGuess: [",", "\t", ";", "|", " "],
-    skipEmptyLines: "greedy",
-  });
-  let rows = res.data.map((r) => r.map((c) => (c ?? "").toString()));
-  const used = delimiter === "auto" ? res.meta.delimiter : delimiter;
-  if (used === " ") {
-    // space-aligned columns: a run of spaces (or tabs) is one separator
-    rows = clean
-      .split(/\r?\n/)
-      .filter((l) => l.trim() !== "")
-      .map((l) => l.trim().split(/\s+/));
+/** The comment lines before the table, without the blank ones. */
+const leadingComments = (text: string): string[] => {
+  const out: string[] = [];
+  for (const l of text.split(/\r\n?|\n/)) {
+    if (l.trim() === "") continue;
+    if (!COMMENT_LINE.test(l)) break;
+    out.push(l.trim());
   }
-  return { rows, delimiter: used };
+  return out;
+};
+
+/**
+ * Names written as a comment right above the numbers, as NumPy's savetxt does ("# time,signal"): the last comment
+ * line when it has as many cells as the first row of the table and that row holds numbers. A lone "%" may belong to
+ * the first name ("% acetonitrile"), so it is kept unless other comment lines start with it too.
+ */
+function headerInComment(comments: string[], first: string[] | undefined, split: (line: string) => string[]): string[] | null {
+  const last = comments[comments.length - 1];
+  if (!last || !first || first.length < 2 || !mostlyNumeric(first)) return null;
+  const keep = last.startsWith("%") && comments.filter((c) => c.startsWith("%")).length === 1 && !first.some((_, k) => k > 0 && /^\s*%/.test(split(last)[k] ?? ""));
+  const cells = split(keep ? last : last.replace(/^[#%]+\s*/, "")).map((c) => c.trim());
+  return cells.length === first.length && cells.every((c) => c !== "") && numericCount(cells) === 0 ? cells : null;
+}
+
+export function parseDelimited(text: string, delimiter: TextImportOptions["delimiter"]): ParsedTable {
+  const whole = text.replace(/^\uFEFF/, "");
+  const clean = stripLeadingComments(whole);
+  // the delimiter is guessed without the blank lines, which would mislead it; the table is read with them, to know where they stood
+  const used = delimiter === "auto" ? Papa.parse<string[]>(clean, { delimiter: "", delimitersToGuess: [",", "\t", ";", "|", " "], skipEmptyLines: "greedy", preview: 50 }).meta.delimiter : delimiter;
+  // space-aligned columns: a run of spaces (or tabs) is one separator
+  const all = used === " " ? clean.split(/\r\n?|\n/).map((l) => l.trim().split(/\s+/)) : Papa.parse<string[]>(clean, { delimiter: used, skipEmptyLines: false }).data;
+  const rows: string[][] = [];
+  const breaks: number[] = [];
+  let blank = false;
+  for (const r of all) {
+    if (r.every((c) => !c || c.trim() === "")) {
+      blank = true;
+      continue;
+    }
+    if (blank && rows.length) breaks.push(rows.length);
+    blank = false;
+    rows.push(r.map((c) => (c ?? "").toString()));
+  }
+  const names = headerInComment(leadingComments(whole), rows[0], (line) => (used === " " ? line.split(/\s+/) : (Papa.parse<string[]>(line, { delimiter: used }).data[0] ?? [])));
+  if (names) return { rows: [names, ...rows], delimiter: used, breaks: breaks.map((b) => b + 1) };
+  return { rows, delimiter: used, breaks };
 }
 
 const MISSING = new Set(["NaN", "nan", "NA", "--"]);
@@ -106,16 +137,51 @@ export interface TableLayout {
   firstDataRow: number;
 }
 
+/** A real number (not a missing-value word). */
+const isNumber = (c: string | undefined): boolean => !!c && !MISSING.has(c.trim()) && numericText(c);
+const isText = (c: string | undefined): boolean => !!c && c.trim() !== "" && !numericText(c) && !SOFT_MISSING.has(c.trim().toLowerCase());
+const filled = (r: string[] | undefined) => (r ? r.filter((c) => c.trim() !== "").length : 0);
+const hasUnits = (r: string[]) => r.some((c) => splitNameUnits(c.trim()) !== null);
+
+/**
+ * The first row of the table when lines like "Operator,Lab A" or "Temperature,37" stand above it: the row of names
+ * (text only, numbers below it) that comes after a blank line, has more cells than those lines, or carries units in
+ * parentheses. Lines are only passed over as notes when each of them starts with text, fills at most two cells and
+ * more rows follow than are passed over: a small table above another one is never taken for notes.
+ */
+function afterNotes(rows: string[][], breaks: number[]): number {
+  for (let h = Math.min(rows.length - 2, 30); h >= 1; h--) {
+    const row = rows[h];
+    if (filled(row) < 2 || row.some(isNumber) || h > rows.length - h - 1) continue;
+    if (!rows[h + 1].some(isNumber) && !rows[h + 2]?.some(isNumber)) continue;
+    const above = rows.slice(0, h);
+    if (!above.every((r) => filled(r) <= 2 && !isNumber(r[0]))) continue;
+    // Two cells above and two in the table: only when the table counts something in its first column, or a table of
+    // names and scores with a gap in it ("P02,n.d.") would lose its first rows.
+    const counts = isNumber(rows[h + 1][0]) || (!rows[h + 1].some(isNumber) && isNumber(rows[h + 2]?.[0]));
+    if ((counts && (breaks.includes(h) || hasUnits(row))) || (filled(row) > 2 && above.every((r) => filled(r) < filled(row)) && above.some((r) => filled(r) === 2))) return h;
+  }
+  return 0;
+}
+
 /**
  * Where the header, the units and the data are (1-based rows, 0 = none). There is a header when the first row is
  * mostly text and a row of numbers follows: the names are in the row above the numbers, or two rows above with the
- * units between. Note lines before the table are passed over.
+ * units between. Note lines before the table are passed over; `breaks` are the rows a blank line stood above.
  */
-export function guessLayout(rows: string[][]): TableLayout {
-  const none: TableLayout = { headerRow: 0, unitsRow: 0, firstDataRow: 1 };
+export function guessLayout(rows: string[][], breaks: number[] = []): TableLayout {
   // a matrix with its X values in the first row: these become the column names, which a heatmap, contour plot or
   // surface reads as X ("X from column names")
   if (isMatrixHeader(rows)) return { headerRow: 1, unitsRow: 0, firstDataRow: 2 };
+  const start = afterNotes(rows, breaks);
+  if (!start) return tableLayout(rows, breaks);
+  const l = tableLayout(rows.slice(start));
+  const at = (r: number) => (r ? r + start : 0);
+  return { headerRow: at(l.headerRow), unitsRow: at(l.unitsRow), firstDataRow: l.firstDataRow + start };
+}
+
+function tableLayout(rows: string[][], breaks: number[] = []): TableLayout {
+  const none: TableLayout = { headerRow: 0, unitsRow: 0, firstDataRow: 1 };
   if (rows.length < 2 || mostlyNumeric(rows[0])) return none;
   const scan = Math.min(rows.length, 20);
   let data = -1;
@@ -124,16 +190,23 @@ export function guessLayout(rows: string[][]): TableLayout {
     // no row of numbers (text columns): a header when the second row has more numbers than the first
     return numericCount(rows[0]) < numericCount(rows[1]) ? { headerRow: 1, unitsRow: 0, firstDataRow: 2 } : none;
   }
+  // Rows of data can hold more text than numbers (ID, sex, group, age): the rows above that have numbers where this
+  // one has them, and no text there, are data too. They must never be taken for names or units.
+  const sameKind = (r: string[], next: string[]) => r.some((c, k) => isNumber(c) && isNumber(next[k])) && !r.some((c, k) => isText(c) && isNumber(next[k]));
+  while (data > 1 && sameKind(rows[data - 1], rows[data])) data--;
+  if (data === 1 && sameKind(rows[0], rows[1]) && numericCount(rows[0]) >= numericCount(rows[1])) return none;
   // Count back from the first row of numbers: the row above it holds the names, or the units with the names one
   // row further up. Lines that fill a single cell of a table with several columns are notes ("Instrument: …"),
   // unless such a line sits between the names and the data (units given for one column only).
-  const filled = (r: string[] | undefined) => (r ? r.filter((c) => c.trim() !== "").length : 0);
   const oneColumn = filled(rows[data]) <= 1;
   const tableRow = (i: number) => i >= 0 && (oneColumn ? filled(rows[i]) > 0 : filled(rows[i]) >= 2);
   const a = data - 1;
   const b = data - 2;
   if (tableRow(a)) {
-    return tableRow(b) ? { headerRow: b + 1, unitsRow: a + 1, firstDataRow: data + 1 } : { headerRow: a + 1, unitsRow: 0, firstDataRow: data + 1 };
+    // names that carry their units ("Time (s)") need no units row: what stands above them is something else
+    // (and a blank line between the two rows separates notes from names)
+    const named = breaks.includes(a) || (!oneColumn && hasUnits(rows[a]) && b >= 0 && !hasUnits(rows[b]) && filled(rows[b]) < filled(rows[a]));
+    return tableRow(b) && !named ? { headerRow: b + 1, unitsRow: a + 1, firstDataRow: data + 1 } : { headerRow: a + 1, unitsRow: 0, firstDataRow: data + 1 };
   }
   if (tableRow(b)) return { headerRow: b + 1, unitsRow: a + 1, firstDataRow: data + 1 };
   // only notes above the numbers: as before, the first line names the first column
@@ -149,8 +222,8 @@ const DECIMAL_COMMA_CELL = /^[+-]?\d*,\d+(?:[eE][+-]?\d+)?$/;
 const DOT_NUMBER_CELL = /^[+-]?(?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
 
 export function guessOptions(text: string): TextImportOptions {
-  const { rows, delimiter } = parseDelimited(text, "auto");
-  const layout = guessLayout(rows);
+  const { rows, delimiter, breaks } = parseDelimited(text, "auto");
+  const layout = guessLayout(rows, breaks);
   // a ";", tab or space separated file whose numbers are written 1,5 (and none 1.5) uses the decimal comma
   let decimalComma = false;
   if (delimiter === ";" || delimiter === "\t" || delimiter === " ") {
@@ -164,7 +237,7 @@ export function guessOptions(text: string): TextImportOptions {
       }
     }
     decimalComma = commas > 0 && dots === 0;
-  }
+  } else decimalComma = usesDecimalComma(rows.slice(layout.firstDataRow - 1, layout.firstDataRow + 199).flat());
   return { ...defaultTextImportOptions, ...layout, decimalComma };
 }
 
@@ -172,6 +245,21 @@ export function guessOptions(text: string): TextImportOptions {
 const THOUSANDS_COMMA = /^[+-]?[1-9]\d{0,2}(?:,\d{3})+(?:\.\d*)?(?:[eE][+-]?\d+)?$/;
 /** Dots between groups of three digits (decimal-comma notation): 1.234 or 1.234.567,5 */
 const THOUSANDS_DOT = /^[+-]?[1-9]\d{0,2}(?:\.\d{3})+(?:,\d*)?(?:[eE][+-]?\d+)?$/;
+
+/**
+ * Do these cells belong to a table written with decimal commas? One that can only be a decimal comma (0,985 or 1,5)
+ * settles it for all of them, so 1,021 beside it is not read as a thousand; not when a decimal point (1.5) or
+ * thousands in more than one group (1,234,567) stand there too.
+ */
+export function usesDecimalComma(cells: readonly string[]): boolean {
+  let only = false;
+  for (const c of cells) {
+    const t = c.trim();
+    if (DOT_NUMBER_CELL.test(t) || (THOUSANDS_COMMA.test(t) && /[,.].*[,.]/.test(t))) return false;
+    if (DECIMAL_COMMA_CELL.test(t) && !THOUSANDS_COMMA.test(t)) only = true;
+  }
+  return only;
+}
 
 /**
  * A cell's text as a number when it is one, else the text (empty and missing markers → null).
@@ -254,6 +342,26 @@ export function tableToSheet(rows: string[][], opts: TextImportOptions, name: st
     columns.push(col);
   }
   return { id: uid(), name, columns };
+}
+
+/**
+ * The text of a data file, whatever it was saved as: UTF-16 (Excel's "Unicode Text") by its byte-order mark or by
+ * the zero bytes of its letters, else UTF-8, and when the bytes are not valid UTF-8 the Western Windows encoding
+ * that older instrument software writes (°C, µm, ü).
+ */
+export function decodeText(bytes: Uint8Array): string {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes);
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder("utf-16be").decode(bytes);
+  const head = bytes.subarray(0, 400);
+  const zeros = [0, 0];
+  head.forEach((b, i) => b === 0 && zeros[i % 2]++);
+  if (zeros[1] > head.length / 5 && !zeros[0]) return new TextDecoder("utf-16le").decode(bytes);
+  if (zeros[0] > head.length / 5 && !zeros[1]) return new TextDecoder("utf-16be").decode(bytes);
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder("windows-1252").decode(bytes);
+  }
 }
 
 /** Parse clipboard text (TSV from Excel/Numbers, or CSV) into a 2-D string array. */

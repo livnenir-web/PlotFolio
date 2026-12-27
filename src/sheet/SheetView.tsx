@@ -5,7 +5,7 @@ import { oneUndoStep, useStore, type CellEdit } from "../model/store";
 import type { CellValue, Column, Designation, Sheet } from "../model/types";
 import { columnLetter } from "../model/defaults";
 import { sheetRowCount } from "../formula/engine";
-import { toCell } from "../io/importText";
+import { toCell, usesDecimalComma } from "../io/importText";
 import { useGridTheme } from "./gridTheme";
 import { useContextMenu, type MenuItem } from "../ui/ContextMenu";
 import { Icon } from "../ui/Icon";
@@ -265,11 +265,13 @@ export function SheetView({ sheet }: { sheet: Sheet }) {
       if (need > have) st.getState().ensureColumns(sheet.id, need);
       const patches = new Map<number, Partial<Column>>();
       const edits: CellEdit[] = [];
+      // the decimal mark is one for the whole block: 1,021 beside 0,985 is not a thousand
+      const comma = useful.length > 1 && usesDecimalComma(useful.filter((it) => it.row >= HDR).map((it) => it.text));
       for (const it of useful) {
         if (it.row < HDR) {
           const field = HEADER_FIELD[it.row];
           if (field) patches.set(it.col, { ...patches.get(it.col), [field]: it.text });
-        } else edits.push({ col: it.col, row: it.row - HDR, value: toCell(it.text, false) });
+        } else edits.push({ col: it.col, row: it.row - HDR, value: toCell(it.text, comma) });
       }
       const cols = live()?.columns ?? [];
       for (const [c, patch] of patches) if (cols[c]) st.getState().updateColumn(sheet.id, cols[c].id, patch);

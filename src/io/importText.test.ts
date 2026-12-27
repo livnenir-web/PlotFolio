@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { guessLayout, guessOptions, isMatrixHeader, parseClipboard, parseDelimited, splitNameUnits, tableToSheet, toCell } from "./importText";
+import * as XLSX from "xlsx";
+import { excelDate, readWorkbook } from "./importXlsx";
+import { decodeText, guessLayout, guessOptions, isMatrixHeader, parseClipboard, parseDelimited, splitNameUnits, tableToSheet, toCell, usesDecimalComma } from "./importText";
 
 function importText(text: string) {
   const opts = guessOptions(text);
@@ -183,5 +185,93 @@ describe("byte-order mark (S-0015)", () => {
     const { rows } = parseDelimited("\uFEFFΔρ,µ\n1,2\n", "auto");
     expect(rows[0]).toEqual(["Δρ", "µ"]);
     expect(guessOptions("\uFEFFΔρ,µ\n1,2\n").headerRow).toBe(1);
+  });
+});
+
+describe("no row of data is taken for a header", () => {
+  const layout = (text: string) => {
+    const o = guessOptions(text);
+    return [o.headerRow, o.unitsRow, o.firstDataRow];
+  };
+  const names = (text: string) => importText(text).sheet.columns.map((c) => (c.units ? `${c.longName} [${c.units}]` : c.longName));
+  it("in tables that hold more text than numbers", () => {
+    const patients = "ID,Sex,Group,Age,Score\nP01,F,ctrl,34,12.1\nP02,M,ctrl,41,10.4\nP03,F,drug,29,15.2\nP04,,,38,14.8\nP05,M,drug,45,16.0\n";
+    expect(layout(patients)).toEqual([1, 0, 2]);
+    expect(importText(patients).sheet.columns[0].values).toEqual(["P01", "P02", "P03", "P04", "P05"]);
+    expect(layout("Strain,Time (h),OD600,Note\nWT,0,,not measured\nWT,1,0.12,\nWT,2,0.31,\nWT,3,0.66,\n")).toEqual([1, 0, 2]);
+    // without a header every row is data
+    expect(layout("P01,F,ctrl,34,12.1\nP02,M,ctrl,41,10.4\nP04,,,38,14.8\n")).toEqual([0, 0, 1]);
+    // no header, and a first row that lacks a value
+    expect(layout("P01,,5\nP02,6,7\nP03,8,9\n")).toEqual([0, 0, 1]);
+    // the delimiter is found with blank lines around the table too
+    expect(names("T;S (µm)\n1;2\n3;4\n\n\n")).toEqual(["T", "S [µm]"]);
+    expect(names("x\ty\r1\t2\r2\t4\r")).toEqual(["x", "y"]);
+  });
+  it("passes over notes of two cells", () => {
+    expect(names("Operator,Lab A\nDate,2026-12-01\n\nTime (s),Signal (V)\n0,1.5\n1,1.7\n2,1.9\n3,2\n")).toEqual(["Time [s]", "Signal [V]"]);
+    const num = "Operator,Lab A\nTemperature,37\nGain,80\nTime (s),Signal (V),Ref (V)\n0,1.5,1\n1,1.7,1\n2,1.9,1\n3,2,1\n";
+    expect(names(num)).toEqual(["Time [s]", "Signal [V]", "Ref [V]"]);
+    expect(importText(num).sheet.columns[0].values).toEqual([0, 1, 2, 3]);
+    expect(names("Operator,Lab A\n\nTime,Signal\ns,V\n0,1.5\n1,1.7\n2,1.9\n")).toEqual(["Time [s]", "Signal [V]"]);
+    expect(names("Operator,Lab A\n\nStrain,OD\nWT,0.5\nKO,0.7\n")).toEqual(["Strain", "OD"]);
+  });
+  it("but never a table with gaps or a second table below it", () => {
+    expect(layout("ID,Score\nP01,5\nP02 (old),n.d.\nP03,6\nP04,7\nP05,7\nP06,8\n")).toEqual([1, 0, 2]);
+    expect(layout("ID,Score\nP01,5\n\nP02,n.d.\nP03,6\nP04,7\nP05,7\nP06,8\n")).toEqual([1, 0, 2]);
+    expect(layout("Strain,OD\nWT,0.5\nKO,0.6\n\nStrain,GFP\nWT,10\nKO,20\n")).toEqual([1, 0, 2]);
+    expect(layout("x,y\n1,2\n3,4\n\nx,z\n1,2\n3,4\n5,6\n7,8\n9,9\n")).toEqual([1, 0, 2]);
+  });
+  it("reads names from a comment line right above the numbers", () => {
+    expect(names("# time,signal\n0,1.5\n0.1,1.7\n")).toEqual(["time", "signal"]);
+    expect(names("# file 7\n# time signal\n0 1.5\n0.1 1.7\n")).toEqual(["time", "signal"]);
+    expect(names("% acetonitrile,Retention (min)\n10,12.1\n20,8.4\n")).toEqual(["% acetonitrile", "Retention [min]"]);
+    expect(names("% made by x\n% t,v\n10,12.1\n20,8.4\n")).toEqual(["t", "v"]);
+    expect(names("# measured 2026-12-01\n10,12.1\n20,8.4\n")).toEqual(["", ""]);
+  });
+});
+
+describe("decimal commas", () => {
+  it("are decided once for a block", () => {
+    expect(usesDecimalComma(["0,985", "1,021", "1,107"])).toBe(true);
+    expect(usesDecimalComma(["1,234", "5,678"])).toBe(false); // thousands
+    expect(usesDecimalComma(["1,5", "2.5"])).toBe(false);
+    expect(usesDecimalComma(["0,5", "1,234,567"])).toBe(false);
+    const { sheet } = importText('Time,Voltage\n"0,0","0,985"\n"0,5","1,021"\n');
+    expect(sheet.columns[1].values).toEqual([0.985, 1.021]);
+    expect(importText('a,b\n1,"1,234"\n2,"5,678"\n').sheet.columns[1].values).toEqual([1234, 5678]);
+  });
+});
+
+describe("text encodings", () => {
+  const latin = Uint8Array.from([..."T (\u00b0C),Gr\u00f6\u00dfe (\u00b5m)\n1,2"].map((c) => c.charCodeAt(0)));
+  const utf16 = (t: string, bom: boolean) => {
+    const out: number[] = bom ? [0xff, 0xfe] : [];
+    for (const c of t) out.push(c.charCodeAt(0) & 255, c.charCodeAt(0) >> 8);
+    return Uint8Array.from(out);
+  };
+  it("are recognized", () => {
+    expect(decodeText(latin)).toBe("T (°C),Größe (µm)\n1,2");
+    expect(decodeText(new TextEncoder().encode("\uFEFFΔρ (kg/m³)"))).toBe("Δρ (kg/m³)");
+    expect(decodeText(utf16("Δρ\tT\n1\t2", true))).toBe("Δρ\tT\n1\t2");
+    expect(decodeText(utf16("time\tT\n1\t2", false))).toBe("time\tT\n1\t2");
+    expect(decodeText(new Uint8Array())).toBe("");
+  });
+});
+
+describe("dates in an Excel file", () => {
+  it("come as text, other numbers stay numbers", () => {
+    expect(excelDate(46357, "yyyy-mm-dd")).toBe("2026-12-01");
+    expect(excelDate(46357.354166666664, "m/d/yy h:mm")).toBe("2026-12-01 08:30");
+    expect(excelDate(0.5, "h:mm")).toBe("12:00");
+    expect(excelDate(1.5, "[h]:mm")).toBeNull();
+    expect(excelDate(46357, "0.00")).toBeNull();
+    expect(excelDate(46357, "General")).toBeNull();
+    expect(excelDate(46357, "")).toBeNull();
+    // through a workbook
+    const ws = XLSX.utils.aoa_to_sheet([["Date", "W"], [46357, 20.1]]);
+    ws.A2.z = "yyyy-mm-dd";
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "S");
+    expect(readWorkbook(new Uint8Array(XLSX.write(wb, { type: "array", bookType: "xlsx" }))).table("S")).toEqual([["Date", "W"], ["2026-12-01", "20.1"]]);
   });
 });

@@ -1,5 +1,6 @@
 import { useDialogs } from "../app/dialogs";
-import { baseName, browserPickFiles, errorText, isTauri, pickOpenFile, readBinary, readText, stripExt } from "./platform";
+import { baseName, browserPickFiles, errorText, isTauri, pickOpenFile, readBinary, stripExt } from "./platform";
+import { decodeText } from "./importText";
 import { readWorkbook } from "./importXlsx";
 
 const TEXT_EXT = ["csv", "tsv", "txt", "dat", "asc"];
@@ -31,7 +32,7 @@ export async function importPath(path: string): Promise<void> {
     const data = await readBinary(path);
     useDialogs.getState().setImportSource({ name: stripExt(name), workbook: readWorkbook(data) });
   } else {
-    const text = await readText(path);
+    const text = decodeText(await readBinary(path));
     useDialogs.getState().setImportSource({ name: stripExt(name), text });
   }
 }
@@ -51,7 +52,7 @@ export async function importFileObject(file: File): Promise<void> {
     const data = new Uint8Array(await file.arrayBuffer());
     useDialogs.getState().setImportSource({ name: stripExt(file.name), workbook: readWorkbook(data) });
   } else {
-    useDialogs.getState().setImportSource({ name: stripExt(file.name), text: await file.text() });
+    useDialogs.getState().setImportSource({ name: stripExt(file.name), text: decodeText(new Uint8Array(await file.arrayBuffer())) });
   }
 }
 
