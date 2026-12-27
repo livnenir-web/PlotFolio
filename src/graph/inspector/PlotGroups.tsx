@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { markupToPlain } from "../textMarkup";
 import { create } from "zustand";
 import { useStore } from "../../model/store";
 import type { Graph, GroupColors, Layer, Plot, PlotGroup, Selection } from "../../model/types";
+import { useListMarks } from "../../analysis/graphCurves";
 import { PALETTES } from "../../model/palettes";
 import { setPlotShown } from "../../model/figure";
 import { GROUP_GRADIENTS, createGroup, extendCandidates, extendGroup, groupMembers, moveGroup, placeBlock, placeInGroup, plotBlocks, setGroupShown, ungroup } from "../../model/plotGroups";
@@ -18,6 +19,8 @@ export const useFoldedGroups = create<{ folded: Record<string, boolean>; toggle:
 }));
 
 const plotSel = (graph: Graph, layerId: string, plotId: string): Selection => ({ kind: "plot", graphId: graph.id, layerId, plotId });
+
+const NO_MARKS: string[] = [];
 
 /** Select every curve of a group (in all layers); the first one of `layerId` is the one shown in the inspector. */
 export function selectGroup(graph: Graph, groupId: string, layerId?: string, plotId?: string): void {
@@ -64,7 +67,11 @@ export function PlotList({ graph, layer }: { graph: Graph; layer: Layer }) {
   const st = useStore;
   const folded = useFoldedGroups((s) => s.folded);
   // plots picked in the list (click; ⌘- or Shift-click for several): to group, or to edit together
-  const [marked, setMarked] = useState<string[]>([]);
+  // kept outside the list, so the Analysis commands act on them (commandPlotIds)
+  const marks = useListMarks();
+  const marked = marks.layerId === layer.id ? marks.ids : NO_MARKS;
+  const setMarked = (next: string[] | ((was: string[]) => string[])) => marks.set(layer.id, typeof next === "function" ? next(marked) : next);
+  useEffect(() => () => useListMarks.getState().set(null, []), [layer.id]);
   const anchor = useRef<string | null>(null);
   const alt = useRef(false);
   const blocks = plotBlocks(graph, layer);

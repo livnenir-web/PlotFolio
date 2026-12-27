@@ -350,12 +350,41 @@ export function GraphView({ graph }: { graph: Graph }) {
     (z: number) => st.getState().setZoom(graph.id, Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Number(z.toFixed(2))))),
     [graph.id, st],
   );
+  /** Scroll a part of the canvas (mm) to the middle of the view, once a new zoom is drawn. */
+  const centerOn = useCallback((b: BBox) => {
+    window.setTimeout(() => {
+      const el = scrollRef.current;
+      const svg = svgRef.current;
+      const m = svg?.getScreenCTM();
+      if (!el || !m) return;
+      const v = el.getBoundingClientRect();
+      el.scrollLeft += m.a * ((b.x0 + b.x1) / 2) + m.e - (v.left + el.clientWidth / 2);
+      el.scrollTop += m.d * ((b.y0 + b.y1) / 2) + m.f - (v.top + el.clientHeight / 2);
+    }, 30);
+  }, []);
   const zoomFit = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
     const z = Math.min((el.clientWidth - 48) / (layout.widthMm * PX_PER_MM_96), (el.clientHeight - 48) / (layout.heightMm * PX_PER_MM_96));
     setZoom(Math.floor(z * 20) / 20);
-  }, [layout.widthMm, layout.heightMm, setZoom]);
+    centerOn({ x0: 0, y0: 0, x1: layout.widthMm, y1: layout.heightMm });
+  }, [layout.widthMm, layout.heightMm, setZoom, centerOn]);
+
+  /** Show a text that stands beside the page together with the page, by zooming out; when that would make the figure tiny, the view stays. */
+  const revealText = (textId: string) => {
+    const el = scrollRef.current;
+    const ll = layout.layers.find((l) => l.textMm.has(textId));
+    const t = ll?.layer.texts.find((x) => x.id === textId);
+    if (!el || !ll || !t) return;
+    const at = ll.textMm.get(textId)!;
+    const b = textItemBBox({ ...t, xMm: at.x, yMm: at.y });
+    const all = { x0: Math.min(0, b.x0), y0: Math.min(0, b.y0), x1: Math.max(layout.widthMm, b.x1), y1: Math.max(layout.heightMm, b.y1) };
+    const now = st.getState().ui.zoom[graph.id] || zoom || 1;
+    const z = Math.floor(Math.min((el.clientWidth - 48) / ((all.x1 - all.x0) * PX_PER_MM_96), (el.clientHeight - 48) / ((all.y1 - all.y0) * PX_PER_MM_96)) * 20) / 20;
+    if (z < now * 0.5) return;
+    if (z < now) setZoom(z);
+    centerOn(all);
+  };
 
   /**
    * Inverse screen matrix of the SVG, cached between pointer events. During a gesture it is kept from the
@@ -659,7 +688,11 @@ export function GraphView({ graph }: { graph: Graph }) {
       if (it.kind === "text") return l?.texts.find((x) => x.id === it.textId)?.coord === "data";
       return false;
     };
-    const items = all.filter((it) => "layerId" in it && !follows(it));
+    // with only panels picked besides what stands on them (panel letters, notes, drawings: ⌘A picks those too), the
+    // panels are arranged and take it all along
+    const onPanel = (it: Selection) => (it.kind === "text" || it.kind === "shape") && selLayers.has(it.layerId);
+    const rest = all.filter((it) => "layerId" in it && !follows(it));
+    const items = rest.every((it) => it.kind === "layer" || onPanel(it)) ? rest.filter((it) => !onPanel(it)) : rest;
     const boxes = items.map((it) => ({ it, b: bboxOf(it) })).filter((x): x is { it: Selection; b: BBox } => !!x.b);
     if (boxes.length < 2) return;
     if (items.every((it) => it.kind === "layer")) {
@@ -1898,6 +1931,7 @@ export function GraphView({ graph }: { graph: Graph }) {
       if (st.getState().ui.activeTab?.id !== graph.id) return;
       if (id === "zoomIn") setZoom((zoom || 1) * 1.25);
       else if (id === "zoomOut") setZoom((zoom || 1) / 1.25);
+      else if (id.startsWith("reveal:")) revealText(id.slice(7));
       else zoomFit();
     };
     const onAddText = () => {
@@ -2487,6 +2521,14 @@ export function GraphView({ graph }: { graph: Graph }) {
     onPointerDown: (e: React.PointerEvent) => {
       if (!picking) return;
       const [mx] = toMm(e);
+      if (picking.point) {
+        const f = pickLayout?.layer.frame;
+        if (pickLayout && f && mx >= f.xMm && mx <= f.xMm + f.wMm) {
+          const x = pickLayout.x.scale.invert(mx);
+          picking.onPick(x, x);
+        }
+        return;
+      }
       setPickDrag({ x0: mx, x1: mx });
       (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
     },
@@ -2509,7 +2551,7 @@ export function GraphView({ graph }: { graph: Graph }) {
     const selLayerObj = "layerId" in selection ? graph.layers.find((l) => l.id === selection.layerId) : undefined;
     const is3d = (l: Layer | undefined) => !!l?.view3d && !!l.axes.z;
     const k = (id: string, text: string) => (keyHint(id) ? ` · ${keyHint(id)} ${text}` : "");
-    if (picking) return "Drag across the data area to choose the range";
+    if (picking) return picking.point ? "Click every peak · Done ends it" : "Drag across the data area to choose the range";
     if (selLayerObj?.hidden) return `${selLayerObj.name} is hidden · "Show" in the inspector brings it back`;
     if (polyDraft || drawTool === "polyline" || drawTool === "polygon") return "Click to add points · Shift keeps a segment at 45° steps · double-click or Enter finishes · Esc cancels";
     if (drawTool) return "Drag to draw · Shift gives a straight line, a square or a circle · Esc stops drawing";
@@ -2882,7 +2924,7 @@ export function GraphView({ graph }: { graph: Graph }) {
                 viewBox={`0 0 ${layout.widthMm} ${layout.heightMm}`}
                 width={widthPx}
                 height={heightPx}
-                style={{ position: "absolute", left: 0, top: 0, cursor: "col-resize", touchAction: "none" }}
+                style={{ position: "absolute", left: 0, top: 0, cursor: picking.point ? "crosshair" : "col-resize", touchAction: "none" }}
                 {...pickPointer}
               >
                 <rect x={0} y={0} width={layout.widthMm} height={layout.heightMm} fill="rgba(0,122,255,0.04)" />
@@ -3031,9 +3073,9 @@ export function GraphView({ graph }: { graph: Graph }) {
       </div>
       {picking && (
         <div className="pick-banner">
-          Drag across the data area to choose the {picking.what ?? "fit range"}
+          {picking.point ? "Click every peak on the figure, in any order" : `Drag across the data area to choose the ${picking.what ?? "fit range"}`}
           <button className="btn small" onClick={() => useDialogs.getState().setRangePick(null)}>
-            Cancel
+            {picking.point ? "Done" : "Cancel"}
           </button>
         </div>
       )}

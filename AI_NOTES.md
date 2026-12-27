@@ -341,6 +341,29 @@ in the fallback font there (Arial).
   `sheetPasteRef` because the grid ignores synthetic paste events.
 - A new analysis: `signal.ts` + `ops.tsx`, then `CurveAnalysisDialog.tsx` (from a graph, the main way) and
   `AnalysisDialog.tsx` (from a sheet); menu id `an:<op>` in both menus and in `GRAPH_OPS` (`analysis/start.ts`).
+- Peaks (`src/fit/peaks.ts`): a sum of Gaussians or Lorentzians on a baseline, named by its function id
+  (`peaks:gauss:2:line`), so a stored fit re-runs with nothing else saved. Parameters per peak: center, height, FWHM;
+  the area and its error follow from the covariance (`peakAreas`). Start values come from the data (`guessPeaks`, one
+  peak at a time where most is left over; `countPeaks` stops by BIC) or from clicks (`guessAt`; `rangePick` with
+  `point: true`). `fit.showPeaks` draws the single peaks (`peakComponents`, not stored). "Label peaks" writes data-tied
+  texts with `text.peakOf`: their text follows a refit until edited by hand (`syncPeakLabels`), their place never.
+  Histograms can be fitted with any function: `fitData` in `runFit.ts` gives a fit the bin middles and heights; read a
+  plot for fitting through it, never through `getPlotData`. A new histogram starts with `startBinCount` bins.
+- Numbers with errors (`formatValueError`, `digitsForError` in `fit/label.ts`): the digits the user chose are the
+  least; a value is never rounded coarser than its error, in the equation too.
+- Average Curves makes one mean per group in one run (`analysis/replicates.ts` reads the groups from the names, only
+  when they clearly form groups; the user edits them in the dialog). The mean's column carries `averaged`, so it is not
+  ticked the next time. Rows picked in a layer's Plots list count as the selection for the Analysis commands
+  (`useListMarks`, `commandPlotIds` in `analysis/graphCurves.ts`).
+- Shared axes (`src/model/linkedAxes.ts`, Graph ▸ Panels…): X or Y axes of one figure with the same `linkId` have one
+  range. The store's `mutate` copies range, scale and step edits to the others (`syncLinkedAxes`); an automatic range
+  covers the data of all of them (`axisExtent` in `layout.ts`, which finds the peers through `project.graphs`, and
+  whose cache also watches them). Measuring a copy of a figure that is not in the project: pass a project that holds
+  it (as `withPanels` does). `linkHid` remembers which labels sharing put away, for Unlink.
+- Reading files (`io/importText.ts`): `decodeText` (UTF-8, UTF-16, else Windows-1252), then `parseDelimited` (keeps
+  where blank lines stood in `breaks`), then `guessLayout`. Rule: a row with numbers is never taken for names or units
+  and a row of data never passed over; when in doubt keep the row. The decimal mark is decided once per file or pasted
+  block (`usesDecimalComma`). Excel dates arrive as ISO text (`excelDate`).
 - A new tile in the Plot Columns gallery: an entry in `PLOT_KINDS` (`plotKinds.ts`; `apply` turns a new plot of the
   type into the variant) and a picture in `PlotKindIcon.tsx`. `store.plotColumns` / `addPlot` take the same `apply`;
   keep `previewGraph` (`sheet/plotPreview.ts`) in step with what they do, since it builds the preview the same way.

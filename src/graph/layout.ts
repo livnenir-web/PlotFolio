@@ -10,6 +10,7 @@ import { getMatrixData, type MatrixData } from "./matrix";
 import { makeColorMapper, type ColorMapper } from "./colormaps";
 import { makeProjector, type Projector } from "./projection3d";
 import { sampleFunction } from "./functionPlot";
+import { hasLinks, linkedLayers } from "../model/linkedAxes";
 import { legendOrder, shownLayers } from "../model/figure";
 import { placeBrackets } from "../model/brackets";
 
@@ -415,6 +416,13 @@ function rotatedExtent(wMm: number, hMm: number, deg: number): { across: number;
   return { across: wMm * Math.sin(a) + hMm * Math.cos(a), along: wMm * Math.cos(a) + hMm * Math.sin(a) };
 }
 
+/** How far a drawn axis title reaches along its axis (it may be longer than the data area); nothing without a title. */
+function titleReach(axis: Axis, center: number, shown: boolean): [number, number] {
+  if (!shown || !axis.visible) return [Infinity, -Infinity];
+  const half = measureMarkupMm(axis.title, axis.titleStyle).width / 2;
+  return [center - half, center + half];
+}
+
 export function axisGeom(which: "x" | "y" | "y2", layer: Layer, scale: AxisScale, cross?: number | null): AxisGeom {
   const axis = effectiveAxis(layer, which);
   const f = layer.frame;
@@ -445,6 +453,7 @@ export function axisGeom(which: "x" | "y" | "y2", layer: Layer, scale: AxisScale
     const titleH = axis.showTitle && axis.title ? lineHeightMm(axis.titleStyle) * measureMarkupMm(axis.title, axis.titleStyle).lines : 0;
     const titlePos = labelPos + labelExtent + (titleH ? axis.titleGapMm : 0);
     const bottom = titlePos + titleH;
+    const titleSpan = titleReach(axis, f.xMm + f.wMm / 2, titleH > 0);
     // label overhang left/right
     let overL = 0;
     let overR = 0;
@@ -478,7 +487,7 @@ export function axisGeom(which: "x" | "y" | "y2", layer: Layer, scale: AxisScale
             off,
             labels,
           )
-        : { x0: f.xMm - overL, y0: f.yMm, x1: f.xMm + f.wMm + overR, y1: axis.visible ? Math.max(bottom, f.yMm + f.hMm) : f.yMm + f.hMm },
+        : { x0: Math.min(f.xMm - overL, titleSpan[0]), y0: f.yMm, x1: Math.max(f.xMm + f.wMm + overR, titleSpan[1]), y1: axis.visible ? Math.max(bottom, f.yMm + f.hMm) : f.yMm + f.hMm },
     };
   }
   const isLeft = which === "y";
@@ -490,6 +499,7 @@ export function axisGeom(which: "x" | "y" | "y2", layer: Layer, scale: AxisScale
   const titleH = axis.showTitle && axis.title ? lineHeightMm(axis.titleStyle) * measureMarkupMm(axis.title, axis.titleStyle).lines : 0;
   const titlePos = labelPos + side * (labelW + (titleH ? axis.titleGapMm : 0));
   const outer = titlePos + side * titleH;
+  const titleSpan = titleReach(axis, f.yMm + f.hMm / 2, titleH > 0);
   let overT = 0;
   let overB = 0;
   if (labels.length) {
@@ -521,8 +531,8 @@ export function axisGeom(which: "x" | "y" | "y2", layer: Layer, scale: AxisScale
           labels,
         )
       : isLeft
-        ? { x0: axis.visible ? Math.min(outer, f.xMm) : f.xMm, y0: f.yMm - overT, x1: f.xMm, y1: f.yMm + f.hMm + overB }
-        : { x0: f.xMm + f.wMm, y0: f.yMm - overT, x1: axis.visible ? Math.max(outer, f.xMm + f.wMm) : f.xMm + f.wMm, y1: f.yMm + f.hMm + overB },
+        ? { x0: axis.visible ? Math.min(outer, f.xMm) : f.xMm, y0: Math.min(f.yMm - overT, titleSpan[0]), x1: f.xMm, y1: Math.max(f.yMm + f.hMm + overB, titleSpan[1]) }
+        : { x0: f.xMm + f.wMm, y0: Math.min(f.yMm - overT, titleSpan[0]), x1: axis.visible ? Math.max(outer, f.xMm + f.wMm) : f.xMm + f.wMm, y1: Math.max(f.yMm + f.hMm + overB, titleSpan[1]) },
   };
 }
 
@@ -686,7 +696,9 @@ export function textItemBBox(text: { text: string; xMm: number; yMm: number; sty
   const h = lineHeightMm(text.style) * m.lines;
   const w = m.width;
   const x0 = text.anchor === "start" ? text.xMm : text.anchor === "middle" ? text.xMm - w / 2 : text.xMm - w;
-  const box = { x0, y0: text.yMm - h * 0.8, x1: x0 + w, y1: text.yMm + h * 0.25 };
+  // the first line stands on the text's position, the others hang below it
+  const lh = lineHeightMm(text.style);
+  const box = { x0, y0: text.yMm - lh * 0.8, x1: x0 + w, y1: text.yMm + (h - lh) + lh * 0.25 };
   if (text.rotation % 360 === 0) return box;
   // the text turns about its anchor point (as MarkupText draws it): the box around the turned rectangle
   const a = (text.rotation * Math.PI) / 180;
@@ -784,7 +796,7 @@ function categoryLabels(project: Project, barPlots: Plot[], boxPlots: Plot[]): s
 // Layout caches. A layer's layout depends only on the layer object and the project's sheets (plus text
 // metrics, hence the font generation). Immer keeps untouched objects' identity, so during a drag only the
 // moved layer is laid out again; every other layer, and every graph that did not change, is served from here.
-const layerLayoutCache = new WeakMap<Layer, { sheets: Project["sheets"]; palette: string[]; gen: number; ll: LayerLayout }>();
+const layerLayoutCache = new WeakMap<Layer, { sheets: Project["sheets"]; palette: string[]; gen: number; peers: Layer[]; ll: LayerLayout }>();
 const graphLayoutCache = new WeakMap<Graph, { sheets: Project["sheets"]; palette: string[]; gen: number; layout: GraphLayout }>();
 let layoutGen = 0;
 onFontsChanged(() => layoutGen++);
@@ -794,26 +806,25 @@ export const layoutStats = { layerHits: 0, layerMisses: 0, graphHits: 0, graphMi
 export function layoutLayer(project: Project, layer: Layer): LayerLayout {
   const gen = layoutGen + fontGeneration;
   const hit = layerLayoutCache.get(layer);
+  const peers = linkPeers(project, layer);
   // the palette is read by bars colored per category: a new palette in Settings lays the layer out again
-  if (hit && hit.sheets === project.sheets && hit.palette === project.defaults.colors && hit.gen === gen) {
+  if (hit && hit.sheets === project.sheets && hit.palette === project.defaults.colors && hit.gen === gen && hit.peers.length === peers.length && hit.peers.every((p, i) => p === peers[i])) {
     layoutStats.layerHits++;
     return hit.ll;
   }
   layoutStats.layerMisses++;
   const ll = computeLayerLayout(project, layer);
-  layerLayoutCache.set(layer, { sheets: project.sheets, palette: project.defaults.colors, gen, ll });
+  layerLayoutCache.set(layer, { sheets: project.sheets, palette: project.defaults.colors, gen, peers, ll });
   return ll;
 }
 
-function computeLayerLayout(project: Project, stored: Layer): LayerLayout {
-  // brackets that belong to two plots stand where those are now, and are left out while one of them is hidden
-  const layer = placeBrackets(stored);
+/** What the plots of a layer read, and what its axes make of it. */
+function collectData(project: Project, layer: Layer) {
   const data = new Map<string, XYData>();
   const bins = new Map<string, Bin[]>();
   const matrices = new Map<string, MatrixData>();
   const colors = new Map<string, ColorMapper>();
   const boxes = new Map<string, BoxStats>();
-  const is3d = !!layer.view3d && !!layer.axes.z;
   for (const p of layer.plots) {
     if (p.type === "heatmap" || p.type === "contour" || p.type === "surface3d") {
       const m = getMatrixData(project, p);
@@ -852,19 +863,47 @@ function computeLayerLayout(project: Project, stored: Layer): LayerLayout {
   const boxPlots = layer.plots.filter((p) => p.visible && p.type === "box");
   const horizontalBars = !!(barPlots[0]?.bar?.horizontal ?? boxPlots[0]?.bar?.horizontal);
   const categories = categoryLabels(project, barPlots, boxPlots);
-  const ctx: ExtentCtx = { data, bins, matrices, boxes, barPlots, horizontalBars };
-
-  const f = layer.frame;
-  const xa = effectiveAxis(layer, "x");
-  const ya = effectiveAxis(layer, "y");
-  const catX = categories && !horizontalBars ? categories : undefined;
-  const catY = categories && horizontalBars ? categories : undefined;
   // matrix plots fill the data area exactly (no "nice" padding) unless the range is set manually
-  const matrixOnly = !is3d && layer.plots.some((p) => p.visible && (p.type === "heatmap" || p.type === "contour")) && !layer.plots.some((p) => p.visible && !["heatmap", "contour"].includes(p.type));
-  const tight = (a: Axis, ext: [number, number] | null): Axis => (matrixOnly && a.auto && ext ? { ...a, auto: false, from: ext[0], to: ext[1] } : a);
-  const xExt = plotAxisExtent(layer, "x", ctx, isLogScale(xa.scale));
-  const xScale = buildScale(tight(xa, xExt), [f.xMm, f.xMm + f.wMm], xExt, catX);
-  // sample function plots over the final x range, then let them influence the y range
+  const matrixOnly = !(layer.view3d && layer.axes.z) && layer.plots.some((p) => p.visible && (p.type === "heatmap" || p.type === "contour")) && !layer.plots.some((p) => p.visible && !["heatmap", "contour"].includes(p.type));
+  return { data, bins, matrices, colors, boxes, barPlots, horizontalBars, categories, matrixOnly };
+}
+
+type LayerData = ReturnType<typeof collectData>;
+
+const NO_PEERS: Layer[] = [];
+/** The other layers of the figure that have linked axes: a layer with one is laid out again when any of them changes. */
+function linkPeers(project: Project, layer: Layer): Layer[] {
+  if (!hasLinks(layer)) return NO_PEERS;
+  return project.graphs.find((g) => g.layers.some((l) => l.id === layer.id))?.layers.filter((l) => l.id !== layer.id && hasLinks(l)) ?? NO_PEERS;
+}
+
+/** The data range of an axis; for a linked axis that of every panel it is shared with (`tight`: one of them holds only a map). */
+function axisExtent(project: Project, layer: Layer, which: "x" | "y", ctx: LayerData): { ext: [number, number] | null; tight: boolean } {
+  const positive = isLogScale(layer.axes[which].scale);
+  let ext = plotAxisExtent(layer, which, ctx, positive);
+  let tight = ctx.matrixOnly;
+  const graph = layer.axes[which].linkId ? project.graphs.find((g) => g.layers.some((l) => l.id === layer.id)) : undefined;
+  for (const peer of graph ? linkedLayers(graph, layer, which) : []) {
+    const l = placeBrackets(peer);
+    const c = collectData(project, l);
+    if (which === "y") sampleFunctions(l, c.data, xScaleOf(project, l, c));
+    const e = plotAxisExtent(l, which, c, positive);
+    if (e) ext = ext ? [Math.min(ext[0], e[0]), Math.max(ext[1], e[1])] : e;
+    tight ||= c.matrixOnly;
+  }
+  return { ext, tight };
+}
+
+const tightAxis = (a: Axis, e: { ext: [number, number] | null; tight: boolean }): Axis => (e.tight && a.auto && e.ext ? { ...a, auto: false, from: e.ext[0], to: e.ext[1] } : a);
+
+function xScaleOf(project: Project, layer: Layer, ctx: LayerData): AxisScale {
+  const f = layer.frame;
+  const e = axisExtent(project, layer, "x", ctx);
+  return buildScale(tightAxis(effectiveAxis(layer, "x"), e), [f.xMm, f.xMm + f.wMm], e.ext, ctx.categories && !ctx.horizontalBars ? ctx.categories : undefined);
+}
+
+/** Function plots are sampled over the final x range; their values then count towards the y range. */
+function sampleFunctions(layer: Layer, data: Map<string, XYData>, xScale: AxisScale): void {
   for (const p of layer.plots) {
     if (p.type !== "function" || !p.func || !p.visible) continue;
     const from = p.func.from ?? Math.min(xScale.from, xScale.to);
@@ -872,8 +911,22 @@ function computeLayerLayout(project: Project, stored: Layer): LayerLayout {
     const s = sampleFunction(p.func, from, to, isLogScale(xScale.scale));
     data.set(p.id, { x: s.x, y: s.y });
   }
-  const yExt = plotAxisExtent(layer, "y", ctx, isLogScale(ya.scale));
-  const yScale = buildScale(tight(ya, yExt), [f.yMm + f.hMm, f.yMm], yExt, catY);
+}
+
+function computeLayerLayout(project: Project, stored: Layer): LayerLayout {
+  // brackets that belong to two plots stand where those are now, and are left out while one of them is hidden
+  const layer = placeBrackets(stored);
+  const ctx = collectData(project, layer);
+  const { data, bins, matrices, colors, boxes, barPlots, horizontalBars, categories } = ctx;
+  const is3d = !!layer.view3d && !!layer.axes.z;
+
+  const f = layer.frame;
+  const xa = effectiveAxis(layer, "x");
+  const ya = effectiveAxis(layer, "y");
+  const xScale = xScaleOf(project, layer, ctx);
+  sampleFunctions(layer, data, xScale);
+  const yData = axisExtent(project, layer, "y", ctx);
+  const yScale = buildScale(tightAxis(ya, yData), [f.yMm + f.hMm, f.yMm], yData.ext, categories && horizontalBars ? categories : undefined);
   // an axis may cross the other one at a value instead of sitting on the frame edge
   const crossX = xa.crossAt != null && Number.isFinite(xa.crossAt) ? yScale.map(xa.crossAt) : null;
   const crossY = ya.crossAt != null && Number.isFinite(ya.crossAt) ? xScale.map(ya.crossAt) : null;

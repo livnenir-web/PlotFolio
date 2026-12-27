@@ -5,6 +5,7 @@
 
 import type { Graph, GraphDefaults, Layer, Project, TextItem } from "../model/types";
 import { MAX_CANVAS_MM, newLayer, uid, uniqueName } from "../model/defaults";
+import { linkAxes, unlinkAxis } from "../model/linkedAxes";
 import { shownLayers } from "../model/figure";
 import { CANVAS_MARGIN_MM, layoutLayer, type BBox } from "./layout";
 import { lineHeightMm } from "./units";
@@ -143,6 +144,30 @@ export interface PanelsRequest {
   cols: number;
   gapMm: number;
   labels: PanelLabels;
+  /** one X axis for the panels of each column: a common range, numbers and title on the bottom panel only */
+  shareX?: boolean;
+  /** one Y axis for the panels of each row: numbers and title on the left panel only */
+  shareY?: boolean;
+}
+
+/** Link (or free) the axes of the panels `ids`, laid out in reading order on `cols` columns. */
+function shareAxes(g: Graph, ids: string[], cols: number, req: Pick<PanelsRequest, "shareX" | "shareY">): void {
+  const layers = ids.map((id) => g.layers.find((l) => l.id === id)!);
+  for (const l of layers) {
+    unlinkAxis(g, l, "x");
+    unlinkAxis(g, l, "y");
+  }
+  const nc = Math.min(cols, layers.length);
+  if (req.shareX)
+    for (let c = 0; c < nc; c++) {
+      const col = layers.filter((_, i) => i % nc === c);
+      linkAxes(col, "x", col[col.length - 1], uid);
+    }
+  if (req.shareY)
+    for (let r = 0; r * nc < layers.length; r++) {
+      const row = layers.slice(r * nc, (r + 1) * nc);
+      linkAxes(row, "y", row[0], uid);
+    }
 }
 
 /**
@@ -172,6 +197,9 @@ export function makePanels(project: Project, g: Graph, req: PanelsRequest, d: Gr
     all.push(g.layers[g.layers.length - 1]);
     added.push(l.id);
   }
+  shareAxes(g, all.map((l) => l.id), cols, req);
+  // measured before the axes changed: copies, so that no layout cached for those objects is met again
+  g.layers = copyOf(g).layers;
   const style = { ...d.axisTitle, bold: true };
   const topRoom = req.labels === "none" ? 0 : lineHeightMm(style) + 1;
   const cells = arrangePanels(
@@ -211,6 +239,7 @@ export function withPanelsArranged(project: Project, graph: Graph, layerIds: str
 /** `makePanels` on a copy: the graph to store and the ids of the layers added. */
 export function withPanels(project: Project, graph: Graph, req: PanelsRequest): { graph: Graph; added: string[] } {
   const g = copyOf(graph);
-  const added = makePanels(project, g, req);
+  // linked axes find each other through the project: let it hold the figure being made
+  const added = makePanels({ ...project, graphs: project.graphs.map((x) => (x.id === g.id ? g : x)) }, g, req);
   return { graph: copyOf(g), added };
 }

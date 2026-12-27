@@ -23,6 +23,8 @@ export interface FitFunctionDef {
   linear?: boolean;
   /** Basis functions for linear models: y = Σ p_k · basis_k(x). */
   basis?: (x: number) => number[];
+  /** Brings equivalent solutions to one form after the fit (a width of −3 is a width of 3), in place. */
+  tidy?: (params: number[], cov: number[][]) => void;
 }
 
 /** Smallest and largest value with their indices, by a loop (spreading a large array into Math.min throws). */

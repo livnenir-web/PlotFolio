@@ -17,7 +17,7 @@ import { focusWindow, isBlankProject, openProjectWindow, windowForFile } from ".
 import { clearRecent } from "../io/recent";
 import { insertImageIntoGraph, pickImageFile } from "../io/images";
 import { ANALYSIS_LABELS, type AnalysisOp } from "../analysis/ops";
-import { selectedPlotIds } from "../analysis/graphCurves";
+import { commandPlotIds } from "../analysis/graphCurves";
 import { startCompare, startCurveAnalysis, startStatistics } from "../analysis/start";
 
 /** File > Import > Image…: pick a picture and place it on the given graph (on the selected layer when there is one). */
@@ -193,7 +193,7 @@ export function handleMenu(id: string): void {
     {
       const op = id.slice(3) as AnalysisOp;
       // from a graph: the command runs on its plots, the selected ones first (they may read different sheets)
-      if (graph && op !== "fill") startCurveAnalysis(op, graph.id, selectedPlotIds(st.ui.selection, st.ui.multi, graph.id));
+      if (graph && op !== "fill") startCurveAnalysis(op, graph.id, commandPlotIds(st.ui.selection, st.ui.multi, graph));
       else if (op === "math") d.showToast(sheetId ? "Curve Math works on the curves of a graph. In a sheet, type a formula for a column instead, for example B - C." : "Curve Math works on the curves of a graph: open the graph first.");
       else if (sheetId) d.setAnalysis({ op, sheetId });
       else needsSheet(op === "fill" ? "Fill Column With" : ANALYSIS_LABELS[op]);
@@ -202,7 +202,7 @@ export function handleMenu(id: string): void {
     case "compare":
       // from a sheet: its selected columns; from a graph: its plots, each one a group
       if (sheetId) d.setCompare({ sheetId, colIds: sheetSelectionRef.sheetId === sheetId ? sheetSelectionRef.cols.map((i) => st.project.sheets.find((s) => s.id === sheetId)?.columns[i]?.id).filter((x): x is string => !!x) : undefined });
-      else if (graphId) startCompare(graphId, selectedPlotIds(st.ui.selection, st.ui.multi, graphId), selLayerId);
+      else if (graph) startCompare(graph.id, commandPlotIds(st.ui.selection, st.ui.multi, graph), selLayerId);
       else needsSheet("Compare Groups");
       break;
     case "rescale":
@@ -214,7 +214,7 @@ export function handleMenu(id: string): void {
     case "stats":
       // from a sheet: a report sheet for its columns; from a graph: a table over the figure for its plots
       if (sheetId) columnStatistics(sheetId, sheetSelectionRef.sheetId === sheetId ? sheetSelectionRef.cols : []);
-      else if (graph) startStatistics(graph.id, selectedPlotIds(st.ui.selection, st.ui.multi, graph.id), selLayerId);
+      else if (graph) startStatistics(graph.id, commandPlotIds(st.ui.selection, st.ui.multi, graph), selLayerId);
       else needsSheet("Statistics");
       break;
     case "addColumn":

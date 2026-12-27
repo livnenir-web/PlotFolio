@@ -32,8 +32,8 @@ describe("numbers in a fit label", () => {
     expect(formatValueError(0.020735, 0.000471, 3)).toBe("0.0207 ± 0.0005");
     expect(formatValueError(0.05281, 0.013766, 3)).toBe("0.0528 ± 0.0138");
     expect(formatValueError(31.102, 2.09, 3)).toBe("31.1 ± 2.1");
-    // an error too small for that place keeps one digit of its own, never "± 0"
-    expect(formatValueError(120.52, 0.004, 3)).toBe("121 ± 0.004");
+    // an error too small for that place brings more digits of the value, never "± 0" and never a value off by more than it
+    expect(formatValueError(120.52, 0.004, 3)).toBe("120.520 ± 0.004");
     expect(formatValueError(3.2e-7, 4.1e-9, 3)).toBe("(3.20 ± 0.04)×10^{−7}");
     expect(formatValueError(12345, 678, 3)).toBe("12300 ± 680");
   });
@@ -53,26 +53,26 @@ describe("the label of a fit", () => {
   });
   it("shows only the chosen parts, with the chosen digits", () => {
     expect(fitLabelText(spec({}), { equation: false, values: false, r2: true, digits: 4 })).toBe("R² = 0.9903");
-    expect(fitLabelText(spec({}), { equation: true, values: false, r2: false, digits: 2 })).toBe("y = 0.021 x + 0.053");
+    expect(fitLabelText(spec({}), { equation: true, values: false, r2: false, digits: 2 })).toBe("y = 0.0207 x + 0.053");
     expect(fitLabelText(spec({}), { equation: false, values: false, r2: false, digits: 3 })).toBe("");
   });
   it("folds a negative value into the sign before it", () => {
-    expect(equationText(spec({ params: [0.5, -2] }), 3)).toBe("y = 0.500 x − 2.00");
-    expect(equationText(spec({ expression: "a*x - b", params: [0.5, -2] }), 3)).toBe("y = 0.500 x + 2.00");
-    expect(equationText(spec({ params: [-0.5, 2] }), 3)).toBe("y = −0.500 x + 2.00");
+    expect(equationText(spec({ errors: [], params: [0.5, -2] }), 3)).toBe("y = 0.500 x − 2.00");
+    expect(equationText(spec({ errors: [], expression: "a*x - b", params: [0.5, -2] }), 3)).toBe("y = 0.500 x + 2.00");
+    expect(equationText(spec({ errors: [], params: [-0.5, 2] }), 3)).toBe("y = −0.500 x + 2.00");
   });
   it("raises powers, also negative ones and bracketed ones", () => {
-    const power = spec({ functionId: "power", expression: "a*x^b", params: [0.0033309, -1.7013] });
+    const power = spec({ errors: [], functionId: "power", expression: "a*x^b", params: [0.0033309, -1.7013] });
     expect(equationText(power, 3)).toBe("y = 0.00333 x^{−1.70}");
-    const gauss = spec({ functionId: "gaussian", expression: "y0 + A*exp(-(x-xc)^2/(2*w^2))", paramNames: ["y0", "A", "xc", "w"], params: [65.7, 658, 528.4, 22.6] });
+    const gauss = spec({ errors: [], functionId: "gaussian", expression: "y0 + A*exp(-(x-xc)^2/(2*w^2))", paramNames: ["y0", "A", "xc", "w"], params: [65.7, 658, 528.4, 22.6] });
     expect(equationText(gauss, 3)).toBe("y = 65.7 + 658 exp(−(x−528)^{2}/(2·22.6^{2}))");
-    const custom = spec({ functionId: "custom", expression: "a*x^(b+1)", params: [2, 0.5] });
+    const custom = spec({ errors: [], functionId: "custom", expression: "a*x^(b+1)", params: [2, 0.5] });
     expect(equationText(custom, 2)).toBe("y = 2.0 x^{0.50+1}");
   });
   it("puts a negative or power-notation value in brackets where it would be misread", () => {
-    const decay = spec({ functionId: "expDecay", expression: "y0 + A*exp(-x/t)", paramNames: ["y0", "A", "t"], params: [1, 3, -2] });
+    const decay = spec({ errors: [], functionId: "expDecay", expression: "y0 + A*exp(-x/t)", paramNames: ["y0", "A", "t"], params: [1, 3, -2] });
     expect(equationText(decay, 2)).toBe("y = 1.0 + 3.0 exp(−x/(−2.0))");
-    const small = spec({ functionId: "custom", expression: "x/k", paramNames: ["k"], params: [3.2e-7] });
+    const small = spec({ errors: [], functionId: "custom", expression: "x/k", paramNames: ["k"], params: [3.2e-7] });
     expect(equationText(small, 2)).toBe("y = x/(3.2×10^{−7})");
   });
   it("uses readable parameter names where the function has them, the function's names otherwise", () => {

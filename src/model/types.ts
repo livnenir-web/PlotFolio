@@ -26,6 +26,8 @@ export interface Column {
    * such a column is a result, so it is not proposed as the data of the next split. See src/model/splitBy.ts.
    */
   splitOf?: string;
+  /** Set on the mean that Average Curves made: it is not ticked by default the next time curves are averaged. */
+  averaged?: boolean;
 }
 
 export interface Sheet {
@@ -139,6 +141,10 @@ export interface Axis {
   labelNudges?: LabelNudge[];
   /** The axis title moved by hand from where the layout puts it, canvas mm. 2D axes only. */
   titleOffsetMm?: { x: number; y: number };
+  /** X or Y axes of one figure with the same id share their range (model/linkedAxes.ts). */
+  linkId?: string;
+  /** What sharing put away on this axis (its numbers, its title), to bring back when the link is undone. */
+  linkHid?: { labels?: boolean; title?: boolean };
 }
 
 export interface LabelNudge {
@@ -402,6 +408,8 @@ export interface FitSpec {
   showBand: boolean;
   /** 95 % prediction band (where new observations are expected), wider than the confidence band */
   showPredBand?: boolean;
+  /** a fit of several peaks (fit/peaks.ts): draw each peak as well as their sum */
+  showPeaks?: boolean;
   /** id of the plot that was fitted */
   sourcePlotId: string;
   reportSheetId?: string;
@@ -622,6 +630,11 @@ export interface TextItem {
    */
   fitId?: string;
   fitText?: string;
+  /**
+   * Label over one peak of a fit: the fit curve's plot, which peak (0-based), and the text last written. Its text
+   * follows the fit while it was not edited by hand; its place is the user's.
+   */
+  peakOf?: { id: string; n: number; text: string };
 }
 
 export interface LayerFrame {

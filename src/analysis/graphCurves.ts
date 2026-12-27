@@ -1,5 +1,6 @@
 import type { Graph, Layer, Plot, Project, Selection } from "../model/types";
 import type { AnalysisOp } from "./ops";
+import { create } from "zustand";
 import { isExcludedPlot } from "../model/exclude";
 
 export interface GraphCurve {
@@ -31,6 +32,39 @@ export function isDataCurve(project: Project, plot: Plot, use: CurveUse = "curve
 /** Every plot of a graph a command with this use can read, panel by panel. */
 export function dataCurves(project: Project, graph: Graph, use: CurveUse = "curve"): GraphCurve[] {
   return graph.layers.flatMap((layer) => layer.plots.filter((plot) => isDataCurve(project, plot, use)).map((plot) => ({ layer, plot })));
+}
+
+/** Rows picked in the Plots list of a layer (GraphInspector ▸ Plots): the layer is selected, these plots are meant. */
+export const useListMarks = create<{ layerId: string | null; ids: string[]; set: (layerId: string | null, ids: string[]) => void }>()((set) => ({
+  layerId: null,
+  ids: [],
+  set: (layerId, ids) => set({ layerId, ids }),
+}));
+
+/** The plots a menu command is meant for: those selected on the graph, else the rows picked in the layer's Plots list. */
+export function commandPlotIds(selection: Selection, multi: Selection[], graph: Graph): string[] {
+  const ids = selectedPlotIds(selection, multi, graph.id);
+  if (ids.length || selection.kind !== "layer" || selection.graphId !== graph.id || multi.length) return ids;
+  const marks = useListMarks.getState();
+  if (marks.layerId !== selection.layerId) return ids;
+  const layer = graph.layers.find((l) => l.id === selection.layerId);
+  return layer?.plots.filter((p) => marks.ids.includes(p.id)).map((p) => p.id) ?? [];
+}
+
+/** Is this the mean of an earlier Average Curves? (Older files know it by its column's name only.) */
+export function isAverage(project: Project, plot: Plot): boolean {
+  const c = project.sheets.find((s) => s.id === plot.source.sheetId)?.columns.find((x) => x.id === plot.source.yColId);
+  return !!c && (!!c.averaged || /^Mean of /.test(c.longName));
+}
+
+/**
+ * The curves Average Curves starts with: the chosen ones when there are two or more, else every visible data curve
+ * of the panel — not the means of an earlier run and not fitted curves, which are averaged only when chosen.
+ */
+export function curvesToAverage(project: Project, graph: Graph, plotIds: string[], layerId?: string): GraphCurve[] {
+  const chosen = plotIds.length > 1 ? curvesForAnalysis(project, graph, plotIds, layerId, "average") : [];
+  if (chosen.length > 1) return chosen;
+  return curvesForAnalysis(project, graph, [], layerId, "average").filter((c) => c.plot.type !== "fitCurve" && !isAverage(project, c.plot));
 }
 
 /** Ids of the plots selected on a graph (the primary selection and the shift-selected ones). */

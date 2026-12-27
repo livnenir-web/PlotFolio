@@ -211,6 +211,20 @@ function computeBins(values: number[], opts: HistogramOptions): Bin[] {
   return bins;
 }
 
+/**
+ * How many bins a new histogram starts with: the Freedman–Diaconis rule (a bin width from the spread of the middle
+ * half of the data), at least what Sturges' rule gives and at most 100. The user changes it like any other setting.
+ */
+export function startBinCount(values: readonly unknown[]): number {
+  const v = values.map(num).filter(Number.isFinite).sort((a, b) => a - b);
+  const n = v.length;
+  if (n < 2 || v[n - 1] === v[0]) return 10;
+  const least = Math.ceil(Math.log2(n)) + 1;
+  const iqr = v[Math.floor(0.75 * (n - 1))] - v[Math.floor(0.25 * (n - 1))];
+  const width = (2 * iqr) / Math.cbrt(n);
+  return Math.min(100, Math.max(least, width > 0 ? Math.ceil((v[n - 1] - v[0]) / width) : 10));
+}
+
 export function defaultHistogramOptions(): HistogramOptions {
   return { binMode: "count", binCount: 10, binWidth: 1, rangeAuto: true, from: 0, to: 1, normalization: "count", filled: true };
 }

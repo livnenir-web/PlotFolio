@@ -1,18 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { markupToPlain } from "../graph/textMarkup";
-import { CheckField, NumberField, Row, SelectField, TextField } from "../ui/Fields";
+import { CheckField, NumberField, Row, Segmented, SelectField, TextField } from "../ui/Fields";
 import { useDialogs } from "../app/dialogs";
 import { useStore } from "../model/store";
 import { BUILTIN_FUNCTIONS, extent, type FitFunctionDef } from "./functions";
-import { applyFit, computeFit, fitCurvePoints, fitInput, plotResiduals, resolveFunction, type FitOutcome } from "./runFit";
-import { getPlotData } from "../graph/data";
+import { applyFit, canFit, computeFit, fitCurvePoints, fitData, fitInput, labelPeaks, plotResiduals, resolveFunction, type FitOutcome } from "./runFit";
+import { MAX_PEAKS, countPeaks, parsePeaksId, peakAreas, peaksDef, peaksId, type PeakBaseline, type PeakShape, type PeaksSetup } from "./peaks";
 import { isLogScale } from "../graph/ticks";
 import { Icon } from "../ui/Icon";
 import type { FitLabelOptions } from "../model/types";
 import { useFitPreview } from "./FitPreview";
 import { FitLabelFields, StoredFitLabelFields, revealFitLabel } from "./FitLabelFields";
 
-const FUNCTION_OPTIONS = [...BUILTIN_FUNCTIONS.map((f) => ({ value: f.id, label: f.name })), { value: "poly4", label: "Polynomial (degree 4)" }, { value: "poly5", label: "Polynomial (degree 5)" }, { value: "custom", label: "Custom expression…" }];
+const PEAKS = "peaks";
+const FUNCTION_OPTIONS = [...BUILTIN_FUNCTIONS.map((f) => ({ value: f.id, label: f.name })), { value: "poly4", label: "Polynomial (degree 4)" }, { value: "poly5", label: "Polynomial (degree 5)" }, { value: PEAKS, label: "Peaks (one or several)" }, { value: "custom", label: "Custom expression…" }];
 
 /**
  * Fitting panel docked under the graph. The graph stays interactive while it is open:
@@ -33,7 +34,7 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
   const selection = useStore((s) => s.ui.selection);
   const graph = project.graphs.find((g) => g.id === graphId);
   const layer = graph?.layers.find((l) => l.id === layerId);
-  const candidates = useMemo(() => layer?.plots.filter((p) => p.type !== "fitCurve" && !["histogram", "heatmap", "contour", "bar", "box", "surface3d", "scatter3d"].includes(p.type)) ?? [], [layer]);
+  const candidates = useMemo(() => layer?.plots.filter((p) => canFit(p)) ?? [], [layer]);
 
   const [srcId, setSrcId] = useState<string>(plotId && candidates.some((c) => c.id === plotId) ? plotId : (candidates[0]?.id ?? ""));
   // follow plot selection on the graph
@@ -54,6 +55,13 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
   const [weighted, setWeighted] = useState<boolean>(prefill?.weighted ?? false);
   const [showBand, setShowBand] = useState<boolean>(prefill?.showBand ?? false);
   const [showPredBand, setShowPredBand] = useState<boolean>(prefill?.showPredBand ?? false);
+  const [showPeaks, setShowPeaks] = useState<boolean>(prefill?.showPeaks ?? false);
+  const peaks = parsePeaksId(functionId);
+  // peaks placed by clicking: their centers, and the start values that go with the function they make
+  const placed = useRef<number[]>([]);
+  const functionNow = useRef(functionId);
+  functionNow.current = functionId;
+  const seed = useRef<{ functionId: string; guess: number[] } | null>(null);
   const [outcome, setOutcome] = useState<FitOutcome | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [fitPlotIdDone, setFitPlotIdDone] = useState<string | null>(existingFit?.id ?? null);
@@ -64,7 +72,7 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
   const picking = useDialogs((s) => s.rangePick);
 
   const source = candidates.find((p) => p.id === srcId);
-  const hasErr = source ? !!getPlotData(project, source).yErr : false;
+  const hasErr = source ? !!fitData(project, source).yErr : false;
   const yAxisLog = !!source && !!layer && isLogScale((source.yAxis === "y2" ? (layer.axes.y2 ?? layer.axes.y) : layer.axes.y).scale);
   const scale: "linear" | "log" = scaleChoice ?? (prefill ? (prefill.scale === "log" ? "log" : "linear") : yAxisLog ? "log" : "linear");
 
@@ -81,9 +89,11 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
     if (!def || !source) return;
     const data = fitInput(project, source, useRange ? rangeFrom : null, useRange ? rangeTo : null);
     const samePrefill = prefill && prefill.functionId === functionId && prefill.params.length === def.params.length;
-    const g = samePrefill ? prefill.params : data.x.length >= 2 ? def.guess(data.x, data.y) : def.params.map(() => 1);
+    const seeded = seed.current?.functionId === functionId ? seed.current.guess : null;
+    seed.current = null;
+    const g = seeded ? seeded : samePrefill ? prefill.params : data.x.length >= 2 ? def.guess(data.x, data.y) : def.params.map(() => 1);
     setGuess(g.map((v) => (Number.isFinite(v) ? Number(v.toPrecision(6)) : 1)));
-    setFixed(def.params.map((_, i) => (samePrefill ? !!prefill.fixed?.[i] : false)));
+    setFixed(def.params.map((_, i) => (samePrefill && !seeded ? !!prefill.fixed?.[i] : false)));
     setOutcome(null);
     setError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -99,13 +109,13 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
 
   const dataRange = useMemo(() => {
     if (!source) return null;
-    const d = getPlotData(project, source);
+    const d = fitData(project, source);
     if (!d.x.length) return null;
     const e = extent(d.x);
     return [e.min, e.max];
   }, [project, source, sheets]);
 
-  const request = () => ({ plotId: source!.id, functionId, expression, guess, fixed, rangeFrom: useRange ? rangeFrom : null, rangeTo: useRange ? rangeTo : null, weighted, showBand, showPredBand, scale });
+  const request = () => ({ plotId: source!.id, functionId, expression, guess, fixed, rangeFrom: useRange ? rangeFrom : null, rangeTo: useRange ? rangeTo : null, weighted, showBand, showPredBand, showPeaks: !!peaks && showPeaks, scale });
 
   const runPreview = () => {
     if (!def || !source || !layer) return;
@@ -146,6 +156,51 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
     }
   };
 
+  // ---- peaks
+  const dataNow = () => fitInput(project, source!, useRange ? rangeFrom : null, useRange ? rangeTo : null);
+  const setPeaks = (s: PeaksSetup) => setFunctionId(peaksId(s));
+  const findPeaks = (shape: PeakShape, baseline: PeakBaseline) => {
+    if (!source) return;
+    const data = dataNow();
+    const next = peaksId({ shape, baseline, n: data.x.length >= 5 ? countPeaks(data.x, data.y, shape, baseline) : 1 });
+    if (next === functionId) setGuess(resolveFunction(next, "").guess(data.x, data.y).map((v) => Number(v.toPrecision(6))));
+    else setFunctionId(next);
+  };
+  const chooseFunction = (id: string) => {
+    if (picking?.point) useDialogs.getState().setRangePick(null);
+    // a histogram stands on zero: no baseline to begin with
+    if (id === PEAKS) findPeaks("gauss", source?.type === "histogram" ? "none" : "line");
+    else setFunctionId(id);
+  };
+  const placePeaks = () => {
+    if (picking) return useDialogs.getState().setRangePick(null);
+    placed.current = [];
+    const { shape, baseline } = peaks!;
+    useDialogs.getState().setRangePick({
+      graphId,
+      layerId,
+      point: true,
+      onPick: (x) => {
+        if (placed.current.length >= MAX_PEAKS) return useDialogs.getState().showToast(`Up to ${MAX_PEAKS} peaks in one fit`);
+        placed.current = [...placed.current, x];
+        const s: PeaksSetup = { shape, baseline, n: placed.current.length };
+        const data = dataNow();
+        const at = peaksDef(s, placed.current);
+        const g = at.guess(data.x, data.y).map((v) => Number(v.toPrecision(6)));
+        // the change of function would find start values of its own: hand it these
+        if (functionNow.current !== peaksId(s)) seed.current = { functionId: peaksId(s), guess: g };
+        setFunctionId(peaksId(s));
+        setGuess(g);
+        // the peaks as placed so far, drawn as the preview (after the effects that clear an old one)
+        setTimeout(() => {
+          const e = extent(data.x);
+          const xs = Array.from({ length: 300 }, (_, i) => e.min + ((e.max - e.min) * i) / 299);
+          useFitPreview.getState().set({ graphId, layerId, yAxis: source!.yAxis === "y2" ? "y2" : "y", x: xs, y: xs.map((v) => at.fn(v, g)) });
+        }, 0);
+      },
+    });
+  };
+
   const pickRange = () => {
     if (picking) {
       useDialogs.getState().setRangePick(null);
@@ -183,6 +238,18 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
           </span>
         )}
         <span style={{ flex: 1 }} />
+        {fitPlotIdDone && existingFit && parsePeaksId(existingFit.fit?.functionId ?? "") && (
+          <button
+            className="btn small"
+            title="Write the center of every fitted peak above it. The labels are ordinary texts you can move and edit; they say the new centers when the fit runs again."
+            onClick={() => {
+              const n = labelPeaks(graphId, layerId, existingFit.id);
+              useDialogs.getState().showToast(n ? `${n} ${n === 1 ? "peak" : "peaks"} labeled` : "No peak lies inside the axes");
+            }}
+          >
+            Label peaks
+          </button>
+        )}
         {fitPlotIdDone && (
           <button className="btn small" onClick={() => plotResiduals(graphId, layerId, fitPlotIdDone)}>
             Residual plot
@@ -200,7 +267,7 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
       </div>
       {candidates.length === 0 ? (
         <div className="note" style={{ padding: 12 }}>
-          This layer has no XY data plots to fit.
+          This layer has no curves, points or histogram to fit.
         </div>
       ) : (
         <div className="panel-body">
@@ -209,9 +276,38 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
               <SelectField value={srcId} options={candidates.map((p) => ({ value: p.id, label: markupToPlain(p.name) }))} onChange={setSrcId} />
             </Row>
             <Row label="Function">
-              <SelectField value={functionId} options={FUNCTION_OPTIONS} onChange={setFunctionId} />
+              <SelectField value={peaks ? PEAKS : functionId} options={FUNCTION_OPTIONS} onChange={chooseFunction} />
             </Row>
-            {functionId === "custom" ? (
+            {peaks ? (
+              <>
+                <Row label="Peaks" title="How many peaks are fitted together. Find counts the ones the data shows; Place on graph lets you click each peak yourself. The table then holds a start value for every center, height and width.">
+                  <NumberField value={peaks.n} min={1} max={MAX_PEAKS} step={1} onCommit={(v) => setPeaks({ ...peaks, n: Math.round(v) })} style={{ width: 52 }} />
+                  <button className="btn small" onClick={() => findPeaks(peaks.shape, peaks.baseline)} title="Count the peaks the data shows and start from them">
+                    Find
+                  </button>
+                  <button className={"btn small" + (picking?.point ? " primary" : "")} onClick={placePeaks} title="Click every peak on the figure">
+                    {picking?.point ? "Done" : "Place on graph"}
+                  </button>
+                </Row>
+                <Row label="Shape">
+                  <Segmented<PeakShape> value={peaks.shape} options={[{ value: "gauss", label: "Gaussian" }, { value: "lorentz", label: "Lorentzian" }]} onChange={(shape) => setPeaks({ ...peaks, shape })} />
+                </Row>
+                <Row label="Baseline" title="What the peaks stand on">
+                  <SelectField<PeakBaseline>
+                    value={peaks.baseline}
+                    options={[
+                      { value: "none", label: "None (zero)" },
+                      { value: "const", label: "Constant" },
+                      { value: "line", label: "Straight line" },
+                    ]}
+                    onChange={(baseline) => setPeaks({ ...peaks, baseline })}
+                  />
+                </Row>
+                <Row label="">
+                  <CheckField label="Draw each peak" checked={showPeaks} onChange={setShowPeaks} />
+                </Row>
+              </>
+            ) : functionId === "custom" ? (
               <Row label="y =">
                 <TextField value={expression} onCommit={setExpression} mono placeholder="a*exp(-x/t) + y0" />
               </Row>
@@ -223,8 +319,8 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
             {defError && <div style={{ color: "var(--danger)", fontSize: 11.5, marginLeft: 88 }}>{defError}</div>}
             <Row label="">
               <CheckField label="Restrict x range" checked={useRange} onChange={setUseRange} />
-              <button className={"btn small" + (picking ? " primary" : "")} onClick={pickRange} title="Drag across the graph to choose the range">
-                {picking ? "Drag on the graph…" : "Pick on graph"}
+              <button className={"btn small" + (picking && !picking.point ? " primary" : "")} onClick={pickRange} title="Drag across the graph to choose the range">
+                {picking && !picking.point ? "Drag on the graph…" : "Pick on graph"}
               </button>
             </Row>
             <Row label="From · To">
@@ -267,8 +363,8 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
               <tbody>
                 {def?.params.map((name, i) => (
                   <tr key={name}>
-                    <td className="mono" data-label={def?.labels?.[i] || undefined} title={def?.labels?.[i] ? `${name}: ${def.labels[i]}` : undefined}>
-                      {name}
+                    <td className="mono" data-label={(!peaks && def?.labels?.[i]) || undefined} title={!peaks && def?.labels?.[i] ? `${name}: ${def.labels[i]}` : undefined}>
+                      {peaks ? def!.labels![i] : name}
                     </td>
                     <td style={{ padding: 1 }}>
                       <NumberField value={guess[i] ?? 1} onCommit={(v) => setGuess(guess.map((g, j) => (j === i ? v : g)))} />
@@ -281,6 +377,22 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
                     </td>
                   </tr>
                 ))}
+                {peaks &&
+                  outcome &&
+                  peakAreas(functionId, outcome.result.params, outcome.result.cov).map((a, i) => (
+                    <tr key={`area${i}`}>
+                      <td className="mono" title="Area under the peak, without the baseline (from its height and width)">
+                        area {i + 1}
+                      </td>
+                      <td className="mono" style={{ paddingLeft: 8 }}>
+                        {f(a.value)}
+                      </td>
+                      <td />
+                      <td className="mono" style={{ color: "var(--text-2)" }}>
+                        {f(a.error)}
+                      </td>
+                    </tr>
+                  ))}
               </tbody>
             </table>
             {outcome && (

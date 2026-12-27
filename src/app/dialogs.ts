@@ -29,7 +29,7 @@ interface DialogState {
   fitDialog: { graphId: string; layerId: string; plotId: string | null } | null;
   setFitDialog: (v: { graphId: string; layerId: string; plotId: string | null } | null) => void;
   /** `what` names the range in the banner (default "fit range") */
-  rangePick: { graphId: string; layerId: string; onPick: (from: number, to: number) => void; what?: string } | null;
+  rangePick: { graphId: string; layerId: string; onPick: (from: number, to: number) => void; what?: string; /** a click picks a single x (from = to), and picking goes on until it is ended */ point?: boolean } | null;
   setRangePick: (v: DialogState["rangePick"]) => void;
   /** an Analysis command on the columns of a sheet */
   analysis: { op: Exclude<import("../analysis/ops").AnalysisOp, "math">; sheetId: string } | null;

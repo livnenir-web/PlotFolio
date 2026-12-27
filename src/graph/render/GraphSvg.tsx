@@ -6,6 +6,7 @@ import { MarkupText } from "../textMarkup";
 import { fmtMm, ptToMm } from "../units";
 import { bandPath as areaPath, cutPolylineEnd, dashArray, errorArm, lineEndOf, linePath, type Pt, smoothPath, shapeSmoothing } from "../paths";
 import { isLogScale } from "../ticks";
+import { peakComponents } from "../../fit/peaks";
 import { BarG, BoxG, ColorScaleG, ContourG, HeatmapG, barPatternId } from "./plots2d";
 import type { AxisScale } from "../scales";
 import { escapeMarkup } from "../../model/markupEscape";
@@ -678,6 +679,24 @@ const PlotG = memo(function PlotG({ ll, plot, graphId, selected, interactive, pd
     });
     predPath = areaPath(up, lo, "straight");
   }
+  // a fit of several peaks: every peak on its baseline, in the colors of the figure
+  const parts = plot.type === "fitCurve" && plot.fit?.showPeaks ? peakComponents(plot.fit) : null;
+  const peakPaths = parts
+    ? parts.peaks.map((py) => {
+        const on = (v: number[]): Pt[] =>
+          plot.fit!.curveX!.map((xv, i) => {
+            const a = xs.map(xv);
+            const b = mapOrFloor(ys, v[i]);
+            return a === null || b === null ? null : [a, b];
+          });
+        const top = on(py);
+        return { area: areaPath(top, on(parts.base), "straight"), line: linePath(top.filter((p): p is [number, number] => !!p), "straight") };
+      })
+    : [];
+  // (not in the color of the data, on which a peak would not show)
+  const dataColor = parts ? ll.layer.plots.find((p) => p.id === plot.fit!.sourcePlotId)?.color.toLowerCase() : undefined;
+  const others = parts ? ll.palette.filter((c) => c.toLowerCase() !== dataColor) : [];
+  const peakColors = others.length ? others : [color];
   let bandPath = "";
   if (plot.type === "fitCurve" && plot.fit?.showBand && plot.fit.bandLower && plot.fit.bandUpper && plot.fit.curveX) {
     const fx = plot.fit.curveX;
@@ -714,6 +733,19 @@ const PlotG = memo(function PlotG({ ll, plot, graphId, selected, interactive, pd
         {predPath && (
           <g className="prediction-band">
             <path d={predPath} fill={color} fillOpacity={0.07} stroke={color} strokeOpacity={0.35} strokeWidth={ptToMm(0.5)} strokeDasharray="1.2 0.8" />
+          </g>
+        )}
+        {peakPaths.length > 0 && (
+          <g className="fit-peaks">
+            {peakPaths.map((p, i) => {
+              const c = peakColors[i % peakColors.length];
+              return (
+                <g key={i} className={`fit-peak-${i + 1}`}>
+                  <path d={p.area} fill={c} fillOpacity={0.2} stroke="none" />
+                  <path d={p.line} fill="none" stroke={c} strokeWidth={lw * 0.6} strokeLinejoin="round" />
+                </g>
+              );
+            })}
           </g>
         )}
         {bandPath && (

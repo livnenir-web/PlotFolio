@@ -20,7 +20,9 @@ import {
 } from "./defaults";
 import type { PlotSource, PlotType, Shape, ShapeKind } from "./types";
 import { defaultMatrixSource } from "../graph/matrix";
+import { startBinCount } from "../graph/data";
 import { recalculateSheet, remapFormulaReferences, sheetRowCount } from "../formula/engine";
+import { hasLinks, syncLinkedAxes } from "./linkedAxes";
 import { stepPlot, stepPlots, tidyGroups } from "./plotGroups";
 import { moveItems, stepItems } from "../ui/reorder";
 import { dropOrphanBrackets } from "./brackets";
@@ -282,7 +284,13 @@ export const useStore = create<AppState>()(
     immer((set, get) => {
       const mutate = (fn: (p: Project, s: AppState) => void) =>
         set((s) => {
+          // axes that share a range: what the edit changed on one goes to the others
+          const linked = get().project.graphs.filter((g) => g.layers.some(hasLinks));
           fn(s.project, s);
+          for (const was of linked) {
+            const now = s.project.graphs.find((g) => g.id === was.id);
+            if (now) syncLinkedAxes(was, now);
+          }
           s.dirty = true;
         });
       const mutateSheet = (sheetId: string, fn: (sheet: Sheet) => void | Set<number>) =>
@@ -1065,6 +1073,7 @@ export const useStore = create<AppState>()(
             // names taken from the sheet are escaped: the plot name is markup, the column name is not
             const label = name ?? (isMatrix ? (src.matrix?.mode === "xyz" && zIdx >= 0 ? columnPlotName(sheet!.columns[zIdx], zIdx) : sheet ? escapeMarkup(sheet.name) : "Matrix") : yIdx >= 0 ? columnPlotName(sheet!.columns[yIdx], yIdx) : "Plot");
             const plot = newPlot(d, l, src, label, type);
+            if (plot.histogram) plot.histogram.binCount = startBinCount(yIdx >= 0 ? sheet!.columns[yIdx].values : []);
             apply?.(plot);
             plotId = plot.id;
             if (type === "surface3d" || type === "scatter3d") {
@@ -1172,6 +1181,7 @@ export const useStore = create<AppState>()(
               const yCol = sheet.columns[yIdx];
               const yErrColId = type === "histogram" ? null : yErrOf(yId);
               const plot = newPlot(d, l, { sheetId, xColId: textX ? null : xOf(yId), yColId: yId, yErrColId, ...(xErrColId ? { xErrColId } : {}) }, opts?.names?.[yId] ?? columnPlotName(yCol, yIdx), type);
+              if (plot.histogram) plot.histogram.binCount = startBinCount(yCol.values);
               apply?.(plot);
               if (right.has(yId)) plot.yAxis = "y2";
               l.plots.push(plot);

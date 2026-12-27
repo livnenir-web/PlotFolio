@@ -34,6 +34,7 @@ export function renewPlotIds(layer: Layer, newId: () => string): Map<string, str
   for (const p of layer.plots) if (p.fit) p.fit.sourcePlotId = ids.get(p.fit.sourcePlotId) ?? p.fit.sourcePlotId;
   for (const sh of layer.shapes ?? []) if (sh.between) sh.between = [ids.get(sh.between[0]) ?? sh.between[0], ids.get(sh.between[1]) ?? sh.between[1]];
   for (const t of layer.texts) if (t.fitId) t.fitId = ids.get(t.fitId) ?? t.fitId; // a fit's results label follows its fit curve
+  for (const t of layer.texts) if (t.peakOf) t.peakOf = { ...t.peakOf, id: ids.get(t.peakOf.id) ?? t.peakOf.id };
   return ids;
 }
 

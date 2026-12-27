@@ -1,6 +1,7 @@
 import type { FitLabelOptions, FitSpec, Graph, Layer, Plot, TextItem, TextStyle } from "../model/types";
 import { escapeMarkup } from "../model/markupEscape";
 import { BUILTIN_FUNCTIONS } from "./functions";
+import { parsePeaksId, peakAreas, peaksDef, peaksText } from "./peaks";
 
 /**
  * The results label of a fit: an ordinary text item that stands beside the page (so it is seen while working and
@@ -18,7 +19,7 @@ const GAP_MM = 4;
 const MINUS = "\u2212";
 
 function clampDigits(d: number): number {
-  return Number.isFinite(d) ? Math.min(8, Math.max(1, Math.round(d))) : 3;
+  return Number.isFinite(d) ? Math.min(12, Math.max(1, Math.round(d))) : 3;
 }
 
 /** A plain decimal string for a number given by toPrecision / toFixed, with a real minus sign. */
@@ -52,12 +53,23 @@ function decimalsOf(v: number, digits: number): number {
 }
 
 /**
+ * How many significant digits a value needs so that it is not rounded coarser than its error: at least `digits`, and
+ * more when the error is far smaller than the value (1583.39 ± 0.05 needs six, not the 1580 that three would give).
+ */
+export function digitsForError(v: number, err: number, digits: number): number {
+  const d = clampDigits(digits);
+  // (an error of rounding size only: the data lies on the curve, and more digits would say nothing)
+  if (!v || !Number.isFinite(v) || !(err > 1e-10 * Math.abs(v)) || !Number.isFinite(err)) return d;
+  return Math.max(d, clampDigits(Math.floor(Math.log10(Math.abs(v))) - Math.floor(Math.log10(err)) + 1));
+}
+
+/**
  * "value ± error": the value with `digits` significant digits and the error to the same decimal place
- * (0.0207 ± 0.0005). An error too small to show there gets one significant digit of its own; in power notation
+ * (0.0207 ± 0.0005), and with more digits when the error is smaller than that (1583.39 ± 0.05); in power notation
  * both share the exponent: (3.20 ± 0.04)×10^{−7}.
  */
 export function formatValueError(v: number, err: number, digits: number): string {
-  const d = clampDigits(digits);
+  const d = digitsForError(v, err, digits);
   if (!Number.isFinite(v)) return "–";
   if (!Number.isFinite(err)) return `${formatSig(v, d)} ± not determined`;
   if (usesPower(v)) {
@@ -87,6 +99,8 @@ export function formatR2(r2: number, digits: number): string {
 
 /** Readable names of a built-in function's parameters ("slope"); an empty entry or a missing list means none. */
 export function paramLabels(functionId: string): string[] | undefined {
+  const peaks = parsePeaksId(functionId);
+  if (peaks) return peaksDef(peaks).labels;
   return BUILTIN_FUNCTIONS.find((f) => f.id === functionId)?.labels;
 }
 
@@ -112,7 +126,11 @@ function tokens(expression: string): Tok[] {
  * after + or − folds into the sign. Names that are not parameters are escaped (they are typed by the user).
  */
 export function equationText(fit: FitSpec, digits: number): string {
-  const d = clampDigits(digits);
+  const peaks = parsePeaksId(fit.functionId);
+  if (peaks) return peaksText(peaks);
+  // each value as in its "value ± error" line
+  const lost = new Set(fit.stats?.undetermined ?? []);
+  const digitsOf = (k: number) => (lost.has(k) || fit.fixed?.[k] ? clampDigits(digits) : digitsForError(fit.params[k], fit.errors[k], digits));
   const toks = tokens(fit.expression);
   // "^(…)" raises the whole bracket: turn its parentheses into a markup group
   for (let i = 0; i < toks.length - 1; i++) {
@@ -158,7 +176,7 @@ export function equationText(fit: FitSpec, digits: number): string {
         out[p] = prev === "+" ? MINUS : "+";
         v = -v;
       }
-      let text = formatSig(v, d);
+      let text = formatSig(v, digitsOf(fit.paramNames.indexOf(tk.t)));
       const tight = prev === "/" || prev === "^" || prev === "·" || prev === "*" || next === "^";
       if (raised) text = `{${text}}`;
       else if ((v < 0 || (usesPower(v) && Number.isFinite(v) && v !== 0)) && tight) text = `(${text})`;
@@ -214,6 +232,8 @@ export function fitLabelText(fit: FitSpec, opts: FitLabelOptions): string {
       else lines.push(`${name} = ${formatValueError(fit.params[i], lost.has(i) ? NaN : fit.errors[i], d)}`);
     });
   }
+  if (opts.values)
+    peakAreas(fit.functionId, fit.params, fit.stats?.covariance).forEach((a, i) => lines.push(`area ${i + 1} = ${formatValueError(a.value, a.error, d)}`));
   if (opts.r2 && fit.stats) lines.push(`R² = ${formatR2(fit.stats.rSquared, d)}${fit.scale === "log" ? " (of log y)" : ""}`);
   return lines.join("\n");
 }
@@ -289,6 +309,27 @@ export function syncFitLabel(graph: Graph, layer: Layer, plot: Plot, style: Text
   const t: TextItem = { id: newId(), text, xMm: pos.xMm, yMm: pos.yMm, style: st, rotation: 0, anchor: "start", fitId: plot.id, fitText: text };
   layer.texts.push(t);
   return t.id;
+}
+
+/** What the label over a peak says: its center, with the digits its error allows. */
+export function peakLabelText(fit: FitSpec, n: number): string {
+  const c = fit.params[3 * n];
+  return formatSig(c, digitsForError(c, fit.stats?.undetermined?.includes(3 * n) ? NaN : fit.errors[3 * n], 3));
+}
+
+/**
+ * The labels over the peaks of a fit that ran again (inside a store update, on copies of the texts): each one that
+ * was not edited by hand says the new center; those of peaks the fit no longer has go.
+ */
+export function syncPeakLabels(layer: Layer, plot: Plot): void {
+  const n = parsePeaksId(plot.fit?.functionId ?? "")?.n ?? 0;
+  layer.texts = layer.texts.filter((t) => !(t.peakOf?.id === plot.id && t.text === t.peakOf.text && t.peakOf.n >= n));
+  for (const t of layer.texts) {
+    if (t.peakOf?.id !== plot.id || t.text !== t.peakOf.text || t.peakOf.n >= n) continue;
+    const text = peakLabelText(plot.fit!, t.peakOf.n);
+    t.text = text;
+    t.peakOf = { ...t.peakOf, text };
+  }
 }
 
 /** Remove the labels of fits that are gone (inside a store update). Hand-edited ones stay as plain text. */

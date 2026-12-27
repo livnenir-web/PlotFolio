@@ -28,7 +28,7 @@ export function FitLabelFields({ value, onChange, onUnlink }: { value: FitLabelO
             <CheckField label="Values ± error" checked={v.values} onChange={(on) => set({ values: on })} />
             <CheckField label="R²" checked={v.r2} onChange={(on) => set({ r2: on })} />
           </Row>
-          <Row label="Digits" title="Significant digits of the values in the label. Errors are written to the same decimal place.">
+          <Row label="Digits" title="Significant digits of the values in the label, at least: a value known more exactly than that gets the digits its error calls for (1583.39 ± 0.05). Errors are written to the same decimal place.">
             <SelectField value={String(v.digits)} options={DIGITS} onChange={(d) => set({ digits: Number(d) })} style={{ width: 56 }} />
             {onUnlink && (
               <button className="btn small" onClick={onUnlink} title="Keep the label as plain text: it stays where it is and is no longer rewritten when the fit runs again. Editing the label's text by hand does the same.">
@@ -43,15 +43,12 @@ export function FitLabelFields({ value, onChange, onUnlink }: { value: FitLabelO
 }
 
 /**
- * Bring a new label into view: it stands right of the page, which may be outside the part of the desk that is on
- * screen (a page zoomed to fill the view). Scrolls the figure only as far as needed, once the label is drawn.
+ * Bring a new label into view together with the figure: it stands right of the page, which may be outside the part
+ * of the desk that is on screen. The view zooms out for it, never away from the figure (`revealText` in GraphView).
  */
 export function revealFitLabel(textId: string | undefined): void {
   if (!textId) return;
-  setTimeout(() => {
-    const el = document.querySelector(`.graph-paper [data-text-id="${textId}"]`);
-    el?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, 60);
+  setTimeout(() => window.dispatchEvent(new CustomEvent("plotkit:zoom", { detail: `reveal:${textId}` })), 60);
 }
 
 /** The same controls for a fit curve that is on the graph: every change is written to the project (one undo step each). */

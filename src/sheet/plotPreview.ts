@@ -6,6 +6,7 @@ import { axisTitleFor, columnPlotName, titleOfColumns } from "../model/store";
 import { escapeMarkup } from "../model/markupEscape";
 import type { Graph, PlotSource, Project, Sheet } from "../model/types";
 import { defaultMatrixSource } from "../graph/matrix";
+import { startBinCount } from "../graph/data";
 import type { PlotKind } from "../graph/plotKinds";
 import { isTextColumn, sharedAxisTitle, textAxisTicks, xErrorColumnOf, yErrorColumnOf } from "../model/plotSetup";
 import { legendSpotAtCreation, makeRoomForNames, roomForCategoryNames, valueTitle } from "../graph/legendPlace";
@@ -59,6 +60,7 @@ export function previewGraph(project: Project, sheet: Sheet, c: PlotChoice): Gra
       if (xe) src.xErrColId = xe;
     }
     const plot = newPlot(d, l, src, c.names?.[yId] ?? (yc ? columnPlotName(yc, sheet.columns.indexOf(yc)) : escapeMarkup(sheet.name)), type);
+    if (plot.histogram) plot.histogram.binCount = startBinCount(yc?.values ?? []);
     c.kind.apply?.(plot);
     if (right.has(yId)) plot.yAxis = "y2";
     if (plot.colormap && !l.colorScale) l.colorScale = defaultColorScale(d, l.frame);

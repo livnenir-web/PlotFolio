@@ -1,15 +1,19 @@
 import { useStore, oneUndoStep } from "../model/store";
 import { newColumn, newPlot, uid, uniqueName } from "../model/defaults";
 import type { Column, FitLabelOptions, FitSpec, Layer, Plot, Project, Sheet } from "../model/types";
-import { getPlotData } from "../graph/data";
+import { DEFAULT_HISTOGRAM, getPlotData, histogramBins } from "../graph/data";
 import { BUILTIN_FUNCTIONS, compileCustom, extent, polynomialDef, type FitFunctionDef } from "./functions";
 import { curveXs, fitCurve, logOf, positivePoints, predictWithBand, weightablePoints, type FitResult } from "./engine";
-import { syncFitLabel } from "./label";
+import { peakLabelText, syncFitLabel, syncPeakLabels } from "./label";
+import { parsePeaksId, peakAreas, peaksDef, peakTops } from "./peaks";
+import { layoutLayer, textItemBBox } from "../graph/layout";
 import { isLogScale } from "../graph/ticks";
 import { markupToPlain } from "../graph/textMarkup";
 
 export function resolveFunction(functionId: string, expression: string): FitFunctionDef {
   if (functionId === "custom") return compileCustom(expression);
+  const peaks = parsePeaksId(functionId);
+  if (peaks) return peaksDef(peaks);
   const m = /^poly(\d+)$/.exec(functionId);
   if (m) return polynomialDef(parseInt(m[1], 10));
   const def = BUILTIN_FUNCTIONS.find((f) => f.id === functionId);
@@ -31,6 +35,8 @@ export interface FitRequest {
   weighted: boolean;
   showBand: boolean;
   showPredBand?: boolean;
+  /** a fit of several peaks: draw each peak as well as their sum */
+  showPeaks?: boolean;
   /** "log": least squares on log y (missing or "linear": on y) */
   scale?: "linear" | "log";
   /** the results label beside the figure: its parts, null for none; missing keeps what the existing fit has */
@@ -47,9 +53,22 @@ export interface FitOutcome {
   y: number[];
 }
 
+/** Plots a curve can be fitted to: points and lines, and histograms (their bin heights; a CDF is not a histogram here). */
+export function canFit(plot: Plot): boolean {
+  return ["scatter", "line", "lineScatter"].includes(plot.type) || (plot.type === "histogram" && plot.histogram?.display !== "cdf");
+}
+
+/** What a fit reads from a plot: its points, or for a histogram the middle and the height of every bin. */
+export function fitData(project: Project, plot: Plot): { x: number[]; y: number[]; yErr?: number[] } {
+  const d = getPlotData(project, plot);
+  if (plot.type !== "histogram") return d;
+  const bins = histogramBins(d.y, plot.histogram ?? DEFAULT_HISTOGRAM);
+  return { x: bins.map((b) => (b.x0 + b.x1) / 2), y: bins.map((b) => b.value) };
+}
+
 /** Collect the data of a plot restricted to the fit range. */
 export function fitInput(project: Project, plot: Plot, rangeFrom: number | null, rangeTo: number | null) {
-  const d = getPlotData(project, plot);
+  const d = fitData(project, plot);
   const x: number[] = [];
   const y: number[] = [];
   const sigma: number[] = [];
@@ -87,7 +106,9 @@ export function fitWithRetries(def: FitFunctionDef, data: { x: number[]; y: numb
   let result = fitCurve(def, used, guess, opts);
   // Non-linear fits can stall from a poor start: retry from scaled variants of the automatic guess and keep the best χ².
   // (On the log scale every function is non-linear in its parameters.)
-  if ((!def.linear || log) && fixed.some((f) => !f)) {
+  // (Peaks start from values found for them, or placed by the user: tried again only when that led nowhere.)
+  const settled = !!parsePeaksId(def.id) && result.converged && result.rSquared > 0.5;
+  if ((!def.linear || log) && fixed.some((f) => !f) && !settled) {
     const auto = used.x.length >= 2 ? def.guess(used.x, used.y) : guess;
     const last = auto.length - 1;
     const variants: number[][] = [auto, auto.map((g, i) => (i === last ? g * 3 : g)), auto.map((g, i) => (i === last ? g / 3 : g)), auto.map((g, i) => (i === last ? g * 10 : g)), auto.map((g, i) => (i === last ? g / 10 : g))];
@@ -113,6 +134,7 @@ export function fitWithRetries(def: FitFunctionDef, data: { x: number[]; y: numb
       }
     }
   }
+  def.tidy?.(result.params, result.cov);
   result.leftOut = leftOut;
   if (leftOutLog) result.leftOutLog = leftOutLog;
   return { result, def, x: used.x, y: used.y };
@@ -172,6 +194,7 @@ function buildSpec(req: FitRequest, out: FitOutcome, logX: boolean): FitSpec {
     frozen: false,
     showBand: req.showBand,
     showPredBand: !!req.showPredBand,
+    ...(req.showPeaks && parsePeaksId(req.functionId) ? { showPeaks: true } : {}),
     sourcePlotId: req.plotId,
     stats: {
       n: result.n,
@@ -220,14 +243,21 @@ function reportSheet(name: string, out: FitOutcome, req: FitRequest, sourcePlotN
     return c;
   };
   const f6 = (v: number) => (Number.isFinite(v) ? Number(v.toPrecision(8)) : null);
-  const fixedNames = def.params.map((p, i) => (req.fixed[i] ? `${p} (fixed)` : p));
+  // the parameters of a peak go by their readable names, and each peak has its area
+  const peaks = parsePeaksId(def.id);
+  const areas = peakAreas(def.id, result.params, result.cov);
+  const fixedNames = def.params.map((p, i) => {
+    const name = peaks ? def.labels![i] : p;
+    return req.fixed[i] ? `${name} (fixed)` : name;
+  });
   // rows that only some fits have (a log-scale fit, a note about undetermined parameters) are added for those
   // fits alone, so the report of every other fit keeps the rows it always had
   const log = result.scale === "log";
   const of = log ? " (of log y)" : "";
-  const names = [...fixedNames, "", "Function", "Fitted plot", "Range", "Weighting", ...(log ? ["Fit on"] : []), "N", "DOF", `R²${of}`, `Adj. R²${of}`, `χ²${of}`, `Reduced χ²${of}`, ...(result.warning ? ["Note"] : []), "Converged"];
+  const names = [...fixedNames, ...areas.map((_, i) => `area ${i + 1}`), "", "Function", "Fitted plot", "Range", "Weighting", ...(log ? ["Fit on"] : []), "N", "DOF", `R²${of}`, `Adj. R²${of}`, `χ²${of}`, `Reduced χ²${of}`, ...(result.warning ? ["Note"] : []), "Converged"];
   const values: Column["values"] = [
     ...result.params.map(f6),
+    ...areas.map((a) => f6(a.value)),
     null,
     def.expression,
     sourcePlotName,
@@ -244,7 +274,7 @@ function reportSheet(name: string, out: FitOutcome, req: FitRequest, sourcePlotN
     result.converged ? "yes" : "no",
   ];
   const lost = new Set(result.undetermined ?? []);
-  const errors: Column["values"] = [...result.errors.map((e, i) => (lost.has(i) ? "not determined" : f6(e))), ...new Array(names.length - result.errors.length).fill(null)];
+  const errors: Column["values"] = [...result.errors.map((e, i) => (lost.has(i) ? "not determined" : f6(e))), ...areas.map((a) => f6(a.error)), ...new Array(names.length - result.errors.length - areas.length).fill(null)];
   const columns = [
     col("Parameter", "label", names),
     col("Value", "none", values),
@@ -278,6 +308,7 @@ function sameFit(prev: FitSpec, next: FitSpec, prevReport: Sheet | undefined, ne
   if (!sameFlags(prev.fixed, next.fixed, next.params.length)) return false;
   if (prev.stats?.n !== next.stats?.n || (prev.stats?.leftOut ?? 0) !== (next.stats?.leftOut ?? 0)) return false;
   if (!prev.curveX || !next.curveX || prev.curveX.length !== next.curveX.length || !prev.curveX.every((v, i) => near(v, next.curveX![i]))) return false;
+  if (!prev.showPeaks !== !next.showPeaks) return false;
   if (!!prevReport !== !!nextReport) return false;
   if (prevReport && nextReport) {
     // the fitted points themselves (x and y), row for row
@@ -355,6 +386,10 @@ export function applyFit(req: FitRequest, mode: "user" | "refit" = "user"): { pl
         next.texts = l.texts.map((t) => ({ ...t }));
         syncFitLabel(g, next, fitPlot, project.defaults.legend, mode === "user" && req.label !== undefined, uid);
       }
+      if (fitPlot && l.texts.some((t) => t.peakOf?.id === plotId)) {
+        if (next.texts === l.texts) next.texts = l.texts.map((t) => ({ ...t }));
+        syncPeakLabels(next, fitPlot);
+      }
       const layers = g.layers.map((x) => (x.id === l.id ? next : x));
       const graphs = project.graphs.map((x) => (x.id === g.id ? { ...g, layers } : x));
       return { project: { ...project, sheets, graphs }, dirty: true };
@@ -378,7 +413,9 @@ function fitSourceKeys(project: Project): Map<string, string> {
         if (p.type !== "fitCurve" || !p.fit) continue;
         const src = l.plots.find((x) => x.id === p.fit!.sourcePlotId);
         const s = src?.source;
-        keys.set(p.id, s ? `${s.sheetId}|${s.xColId ?? ""}|${s.yColId ?? ""}|${s.yErrColId ?? ""}` : "");
+        // other bins are other data for a fit to a histogram
+        const bins = src?.type === "histogram" ? `|${JSON.stringify(src.histogram ?? null)}` : "";
+        keys.set(p.id, s ? `${s.sheetId}|${s.xColId ?? ""}|${s.yColId ?? ""}|${s.yErrColId ?? ""}${bins}` : "");
       }
   return keys;
 }
@@ -417,6 +454,7 @@ export function refitAll(changedSheetIds?: Set<string>, fitPlotIds?: Set<string>
                 scale: p.fit.scale,
                 showBand: p.fit.showBand,
                 showPredBand: p.fit.showPredBand,
+                showPeaks: p.fit.showPeaks,
                 existingFitPlotId: p.id,
               },
               "refit",
@@ -526,4 +564,55 @@ export function unlinkFitLabel(graphId: string, layerId: string, fitPlotId: stri
       }
     delete p.fit.label;
   });
+}
+
+/**
+ * Write the center of every fitted peak above it (one undo step): ordinary texts, tied to the axes, that say the new
+ * center when the fit runs again. Labels this fit already has are put back over their peaks.
+ */
+export function labelPeaks(graphId: string, layerId: string, fitPlotId: string): number {
+  const st = useStore.getState();
+  const layer = st.project.graphs.find((g) => g.id === graphId)?.layers.find((l) => l.id === layerId);
+  const plot = layer?.plots.find((p) => p.id === fitPlotId);
+  const fit = plot?.fit;
+  if (!layer || !plot || !fit) return 0;
+  const ll = layoutLayer(st.project, layer);
+  const xs = ll.x.scale;
+  const ys = (plot.yAxis === "y2" ? ll.y2?.scale : undefined) ?? ll.y.scale;
+  const src = layer.plots.find((p) => p.id === fit.sourcePlotId);
+  const data = src ? fitData(st.project, src) : { x: [], y: [] };
+  const style = { ...st.project.defaults.tickLabel };
+  const f = layer.frame;
+  const made: { n: number; x: number; y: number; text: string }[] = [];
+  peakTops(fit.functionId, fit.params).forEach((top, n) => {
+    const xMm = xs.map(top.x);
+    const yMm = ys.map(top.y);
+    if (xMm === null || yMm === null || xMm < f.xMm || xMm > f.xMm + f.wMm) return;
+    const text = peakLabelText(fit, n);
+    const box = textItemBBox({ text, xMm, yMm: 0, style, anchor: "middle", rotation: 0 });
+    // clear of the points under the label as well as of the curve
+    let up = yMm;
+    data.x.forEach((v, i) => {
+      const px = xs.map(v);
+      const py = ys.map(data.y[i]);
+      if (px !== null && py !== null && px >= box.x0 && px <= box.x1) up = Math.min(up, py);
+    });
+    fit.curveX?.forEach((v, i) => {
+      const px = xs.map(v);
+      const py = ys.map(fit.curveY![i]);
+      if (px !== null && py !== null && px >= box.x0 && px <= box.x1) up = Math.min(up, py);
+    });
+    made.push({ n, x: xMm, y: Math.max(1 - box.y0, up - 1.2 - box.y1), text });
+  });
+  if (!made.length) return 0;
+  st.updateGraph(graphId, (g) => {
+    const l = g.layers.find((x) => x.id === layerId);
+    if (!l) return;
+    l.texts = l.texts.filter((t) => t.peakOf?.id !== fitPlotId || t.text !== t.peakOf.text);
+    for (const m of made) {
+      const at = plot.yAxis === "y2" ? { xMm: m.x, yMm: m.y } : (({ x, y }) => ({ xMm: x, yMm: y, coord: "data" as const }))(ll.toData(m.x, m.y));
+      l.texts.push({ id: uid(), text: m.text, ...at, style, rotation: 0, anchor: "middle", peakOf: { id: fitPlotId, n: m.n, text: m.text } });
+    }
+  });
+  return made.length;
 }

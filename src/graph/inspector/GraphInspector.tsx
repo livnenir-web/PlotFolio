@@ -42,6 +42,8 @@ import { BreaksEditor } from "./BreaksEditor";
 import { formatCustomTicks, parseCustomTicks } from "../customTicks";
 import { PALETTES, paletteIdOf } from "../../model/palettes";
 import { groupMembers, groupOf } from "../../model/plotGroups";
+import { movePanel } from "../panels";
+import { unlinkAxis } from "../../model/linkedAxes";
 import { PlotGroupSection, PlotList } from "./PlotGroups";
 import { keyHint } from "../../app/shortcuts";
 import { ALT_KEY, formatKeys, MOD_KEY } from "../../app/menuModel";
@@ -211,8 +213,13 @@ function CanvasInspector({ graph }: { graph: Graph }) {
             className="btn small"
             onClick={() =>
               update((g) => {
-                g.canvas.widthMm = Math.ceil((layout.content.x1 + CANVAS_MARGIN_MM) * 2) / 2;
-                g.canvas.heightMm = Math.ceil((layout.content.y1 + CANVAS_MARGIN_MM) * 2) / 2;
+                // what stands out over the left or top edge (a long title) comes onto the page: everything moves together
+                const c = layout.content;
+                const dx = c.x0 < 0 ? CANVAS_MARGIN_MM - c.x0 : 0;
+                const dy = c.y0 < 0 ? CANVAS_MARGIN_MM - c.y0 : 0;
+                for (const l of g.layers) movePanel(l, dx, dy);
+                g.canvas.widthMm = Math.ceil((c.x1 + dx + CANVAS_MARGIN_MM) * 2) / 2;
+                g.canvas.heightMm = Math.ceil((c.y1 + dy + CANVAS_MARGIN_MM) * 2) / 2;
                 g.canvas.autoHeight = false;
               })
             }
@@ -600,6 +607,25 @@ function AxisInspector({ graph, layer, which }: { graph: Graph; layer: Layer; wh
         )}
       </Group>
       <Group title="Scale">
+        {(which === "x" || which === "y") && axis.linkId && (
+          <Row label="Shared" title="This axis shares its range, scale and ticks with other panels (Graph ▸ Panels…): a change here changes all of them.">
+            <span className="hint" style={{ flex: 1 }}>
+              {((n) => `with ${n} other ${n === 1 ? "panel" : "panels"}`)(graph.layers.filter((l) => l.id !== layer.id && l.axes[which].linkId === axis.linkId).length)}
+            </span>
+            <button
+              className="btn small"
+              title="Give this panel an axis of its own again, with its numbers and title"
+              onClick={() =>
+                st.getState().updateGraph(graph.id, (g) => {
+                  const l = g.layers.find((x) => x.id === layer.id);
+                  if (l) unlinkAxis(g, l, which);
+                })
+              }
+            >
+              Unlink
+            </button>
+          </Row>
+        )}
         <Row label="Type">
           <Segmented
             value={axis.scale}
@@ -1567,6 +1593,11 @@ function FitSummary({ plot, graph, layer, updFits }: { plot: Plot; graph: Graph;
       <Row label="">
         <CheckField label="95% prediction band" checked={!!fit.showPredBand} onChange={(v) => updFits((f) => void (f.showPredBand = v))} />
       </Row>
+      {fit.functionId.startsWith("peaks:") && (
+        <Row label="">
+          <CheckField label="Draw each peak" checked={!!fit.showPeaks} onChange={(v) => updFits((f) => void (f.showPeaks = v || undefined))} />
+        </Row>
+      )}
       <StoredFitLabelFields graphId={graph.id} layer={layer} plot={plot} />
       <Row label="">
         <button

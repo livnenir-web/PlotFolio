@@ -8,10 +8,12 @@ import type { Column, PlotSource, PlotType, Project, Sheet } from "../model/type
 import { getPlotData } from "../graph/data";
 import { ecdf } from "./compare";
 import { averageCurves, fftSpectrum } from "./signal";
-import { curvesForAnalysis, dataCurves, useOfOp, type GraphCurve } from "./graphCurves";
+import { curvesForAnalysis, curvesToAverage, dataCurves, useOfOp, type GraphCurve } from "./graphCurves";
 import { ANALYSIS_LABELS, DEFAULT_OPTIONS, MATH_SIGN, OptionFields, RESULT_SUFFIX, analysisInfo, applyCurveOp, curveMath, freqUnits, isCurveOp, mathName, mathUnits, resultUnits, type AnalysisOp, type AnalysisOptions, type MathOp } from "./ops";
 import { SharedAxes, averageNames, sameNumbers, uniqueColumnNames } from "./results";
 import { markupToPlain } from "../graph/textMarkup";
+import { replicateGroups, replicateStem } from "./replicates";
+import { setPlotShown } from "../model/figure";
 import { escapeMarkup } from "../model/markupEscape";
 
 /** An Analysis command started from a graph: which one, and the plots that were selected when it was chosen. */
@@ -21,7 +23,7 @@ export interface CurveAnalysisInit {
   plotIds: string[];
 }
 
-type AddMean = "sd" | "sem" | "mean" | "none";
+type AddMean = "sd" | "sem" | "sdBars" | "semBars" | "mean" | "none";
 /** Where a result with axes of its own (a spectrum, a cumulative distribution) is drawn. */
 type Place = "panel" | "figure" | "none";
 
@@ -66,7 +68,7 @@ export function CurveAnalysisDialog({ op, graphId, plotIds }: CurveAnalysisInit)
   const initial = useMemo(() => {
     if (!graph) return { picked: [] as string[], other: "" };
     const sel = useStore.getState().ui.selection;
-    const start = curvesForAnalysis(project, graph, plotIds, "layerId" in sel ? sel.layerId : undefined, use).map((c) => c.plot.id);
+    const start = (op === "average" ? curvesToAverage(project, graph, plotIds, "layerId" in sel ? sel.layerId : undefined) : curvesForAnalysis(project, graph, plotIds, "layerId" in sel ? sel.layerId : undefined, use)).map((c) => c.plot.id);
     // curve math with two curves selected: the first one, with the second
     const second = op === "math" ? plotIds.find((id) => id !== start[0] && others.some((c) => c.plot.id === id)) : undefined;
     if (second) return { picked: start.filter((id) => id !== second), other: second };
@@ -81,6 +83,12 @@ export function CurveAnalysisDialog({ op, graphId, plotIds }: CurveAnalysisInit)
   const [toGraph, setToGraph] = useState(true);
   const [addMean, setAddMean] = useState<AddMean>("sd");
   const [place, setPlace] = useState<Place>("panel");
+  // Average: one mean per group. The groups are read from the names; `groupText` holds those typed by the user.
+  const groupable = useMemo(() => replicateGroups(curves.filter((c) => initial.picked.includes(c.plot.id)).map((c) => plain(c.plot.name))), [curves, initial]);
+  const [byGroup, setByGroup] = useState(op === "average" && !!groupable);
+  const [groupText, setGroupText] = useState<Record<string, string>>({});
+  const groupOf = (c: GraphCurve) => (groupText[c.plot.id] ?? replicateStem(plain(c.plot.name))).trim();
+  const [hideCurves, setHideCurves] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   if (!graph) return null;
@@ -100,41 +108,70 @@ export function CurveAnalysisDialog({ op, graphId, plotIds }: CurveAnalysisInit)
     if (!n) return setError(use === "values" ? "Tick at least one plot." : "Tick at least one curve.");
 
     if (op === "average") {
-      if (n < 2) return setError("Tick at least two curves.");
-      const a = averageCurves(chosen.map((c) => getPlotData(p, c.plot)), o.grid, o.points, o.overlapOnly);
-      if (!a.x.length) return setError(o.overlapOnly ? "The ticked curves do not overlap in x." : "The ticked curves hold no data.");
-      // names and units follow the columns of the first curve that reads a sheet; its sheet takes the result
-      const first = curveColumns(p, chosen.find((c) => c.plot.type !== "fitCurve") ?? chosen[0]);
-      const yUnits = first.yc?.units ?? "";
-      const of = averageNames(chosen.map((c) => c.plot.name));
-      const ofPlain = averageNames(chosen.map((c) => plain(c.plot.name)));
-      const xName = first.xc?.longName || "X";
-      const beside = output === "columns" && !!first.sheet;
-      // the first curve's own X column serves when the mean sits on exactly its values
-      const reuseX = beside && first.xc && sameNumbers(first.xc.values, a.x) ? first.xc : null;
-      const x = reuseX ?? mk(beside ? `${xName} (grid of the mean)` : xName, first.xc?.units ?? "", "X", a.x.map(r6));
-      const mean = mk(`Mean of ${ofPlain}`, yUnits, "Y", a.mean.map(r6));
-      const sd = mk(`SD of ${ofPlain}`, yUnits, "yErr", a.sd.map(r6));
-      const sem = mk(`SEM of ${ofPlain}`, yUnits, "none", a.sem.map(r6));
-      const cols = [...(reuseX ? [] : [x]), mean, sd, sem, mk(`N of ${ofPlain}`, "", "none", a.n)];
-      // a repeated run gets "… 2" names; the plot of the mean follows its column
-      const added = uniqueColumnNames(beside ? first.sheet!.columns : [], cols)[cols.indexOf(mean)];
+      // one mean of all ticked curves, or one per group
+      const parts = new Map<string, GraphCurve[]>();
+      for (const c of chosen) {
+        const key = byGroup ? groupOf(c) : "";
+        if (byGroup && !key) return setError(`Type a group for “${plain(c.plot.name)}”, or untick it.`);
+        parts.set(key, [...(parts.get(key) ?? []), c]);
+      }
+      const alone = [...parts].find(([, cs]) => cs.length < 2);
+      if (alone) return setError(byGroup ? `“${alone[0]}” holds one curve only: give it the group of others, or untick it.` : "Tick at least two curves.");
+      const runs = [...parts].map(([group, cs]) => {
+        const a = averageCurves(cs.map((c) => getPlotData(p, c.plot)), o.grid, o.points, o.overlapOnly);
+        // names and units follow the columns of the first curve that reads a sheet; its sheet takes the result
+        const first = curveColumns(p, cs.find((c) => c.plot.type !== "fitCurve") ?? cs[0]);
+        // the name on the figure is markup (it may hold italics or a raised part), the column's name plain text
+        const stems = new Set(cs.map((c) => replicateStem(c.plot.name)));
+        const nameOfGroup = stems.size === 1 && plain([...stems][0]).trim() === group ? [...stems][0] : escapeMarkup(group);
+        return { group, cs, a, first, of: group ? nameOfGroup : averageNames(cs.map((c) => c.plot.name)), ofPlain: group || averageNames(cs.map((c) => plain(c.plot.name))) };
+      });
+      const empty = runs.find((r) => !r.a.x.length);
+      if (empty) return setError((o.overlapOnly ? "The ticked curves do not overlap in x" : "The ticked curves hold no data") + (empty.group ? ` (“${empty.group}”).` : "."));
+      const beside = output === "columns" && runs.every((r) => !!r.first.sheet);
+      const spread = addMean === "sd" || addMean === "sdBars" ? "sd" : addMean === "sem" || addMean === "semBars" ? "sem" : null;
       oneUndoStep(() => {
-        let sheetId: string;
-        if (beside) {
-          sheetId = first.sheet!.id;
+        const newSheet: Sheet | null = beside ? null : { id: uid(), name: sheetName("Average"), columns: [] };
+        if (newSheet) st.addSheetObject(newSheet);
+        const grids = new SharedAxes<Column>();
+        const into: string[] = [];
+        for (const [k, { group, cs, a, first, of, ofPlain }] of runs.entries()) {
+          const sheetId = newSheet?.id ?? first.sheet!.id;
+          into.push(sheetId);
+          const yUnits = first.yc?.units ?? "";
+          const xName = first.xc?.longName || "X";
+          const xKey = `${sheetId}:${first.xKey}`;
+          // the first curve's own X column serves when the mean sits on exactly its values, and so does an earlier mean's
+          const reuseX = (beside && first.xc && sameNumbers(first.xc.values, a.x) ? first.xc : null) ?? grids.find(xKey, a.x) ?? null;
+          const x = reuseX ?? mk(beside ? `${xName} (grid of the mean)` : xName, first.xc?.units ?? "", "X", a.x.map(r6));
+          if (!reuseX) grids.add(xKey, a.x, x);
+          const mean = mk(`Mean of ${ofPlain}`, yUnits, "Y", a.mean.map(r6));
+          mean.averaged = true;
+          const sd = mk(`SD of ${ofPlain}`, yUnits, "yErr", a.sd.map(r6));
+          const sem = mk(`SEM of ${ofPlain}`, yUnits, "none", a.sem.map(r6));
+          const cols = [...(reuseX ? [] : [x]), mean, sd, sem, mk(`N of ${ofPlain}`, "", "none", a.n)];
+          // a repeated run gets "… 2" names; the plot of the mean follows its column
+          const added = uniqueColumnNames(useStore.getState().project.sheets.find((s) => s.id === sheetId)?.columns ?? [], cols)[cols.indexOf(mean)];
           st.appendColumns(sheetId, cols);
-        } else {
-          const sheet: Sheet = { id: uid(), name: sheetName("Average"), columns: cols };
-          sheetId = sheet.id;
-          st.addSheetObject(sheet);
-        }
-        // the mean joins the panel of the first ticked curve; adding a plot brings the graph back to the front
-        if (addMean !== "none")
-          st.addPlot(graphId, chosen[0].layer.id, "line", { sheetId, xColId: x.id, yColId: mean.id, yErrColId: addMean === "sd" ? sd.id : addMean === "sem" ? sem.id : null }, `Mean of ${of}${added}`, (pl) => {
-            if (addMean !== "mean") pl.errorBars = { ...pl.errorBars, show: true, style: "band" };
+          // the mean joins the panel of its first curve; adding a plot brings the graph back to the front
+          if (addMean === "none") continue;
+          st.addPlot(graphId, cs[0].layer.id, "line", { sheetId, xColId: x.id, yColId: mean.id, yErrColId: spread === "sd" ? sd.id : spread === "sem" ? sem.id : null }, (group ? of : `Mean of ${of}`) + added, (pl) => {
+            if (group) {
+              // a group is one thing on the figure: a solid line, in the color of its first curve;
+              // when curves of several colors are hidden, the groups take the palette from its start
+              const palette = p.defaults.colors;
+              pl.color = hideCurves && new Set(cs.map((c) => c.plot.color)).size > 1 ? palette[k % palette.length] : cs[0].plot.color;
+              pl.line = { ...pl.line, style: "solid", widthPt: Math.max(pl.line.widthPt, cs[0].plot.line.widthPt) };
+            }
+            if (spread) pl.errorBars = { ...pl.errorBars, show: true, style: addMean === "sd" || addMean === "sem" ? "band" : "bars" };
           });
-        toast(`Mean of ${n} curves: new columns in ${quoted([sheetId])}`);
+        }
+        if (hideCurves && addMean !== "none") {
+          const ids = new Set(chosen.map((c) => c.plot.id));
+          useStore.getState().updateGraph(graphId, (g) => g.layers.forEach((l) => l.plots.forEach((pl) => ids.has(pl.id) && setPlotShown(l, pl, false))));
+          for (const id of new Set(chosen.map((c) => c.layer.id))) useStore.getState().settleLegend(graphId, id);
+        }
+        toast(`${byGroup ? `${runs.length} means of ${n} curves` : `Mean of ${n} curves`}: new columns in ${quoted(into)}`);
       });
       return close();
     }
@@ -309,7 +346,7 @@ export function CurveAnalysisDialog({ op, graphId, plotIds }: CurveAnalysisInit)
         </>
       }
     >
-      <div style={{ display: "grid", gridTemplateColumns: "230px minmax(0, 1fr)", gap: "0 20px" }}>
+      <div style={{ display: "grid", gridTemplateColumns: `${byGroup ? 290 : 230}px minmax(0, 1fr)`, gap: "0 20px" }}>
         <div>
           <div className="group-title">{use === "values" ? "Plots" : "Curves"} of “{graph.name}”</div>
           <div style={{ border: "1px solid var(--border)", borderRadius: 3, padding: 4, maxHeight: 220, overflow: "auto", marginBottom: 8 }}>
@@ -317,13 +354,29 @@ export function CurveAnalysisDialog({ op, graphId, plotIds }: CurveAnalysisInit)
               <label key={c.plot.id} className="check" style={{ padding: "2px 4px" }}>
                 <input type="checkbox" checked={picked.includes(c.plot.id)} onChange={(e) => setPicked(e.target.checked ? [...picked, c.plot.id] : picked.filter((k) => k !== c.plot.id))} />
                 <span style={{ width: 9, height: 9, borderRadius: 2, background: c.plot.color, flex: "none" }} />
-                <span>{label(c)}</span>
+                <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{label(c)}</span>
+                {byGroup && (
+                  <input
+                    className="input"
+                    style={{ width: 96, flex: "none" }}
+                    aria-label={`Group of ${label(c)}`}
+                    title="The group this curve is averaged with: curves with the same text here make one mean, named after it"
+                    disabled={!picked.includes(c.plot.id)}
+                    value={groupText[c.plot.id] ?? replicateStem(plain(c.plot.name))}
+                    onChange={(e) => setGroupText({ ...groupText, [c.plot.id]: e.target.value })}
+                  />
+                )}
               </label>
             ))}
             {!curves.length && <div className="note">This graph has no {use === "values" ? "plots" : "curves"} that read sheet columns.</div>}
           </div>
         </div>
         <div>
+          {op === "average" && (
+            <Row label="" title="Replicates are recognized by their names: WT r1, WT r2 and WT r3 are the group WT. The group of each curve stands beside it in the list and can be changed.">
+              <CheckField label="One mean per group" checked={byGroup} onChange={setByGroup} />
+            </Row>
+          )}
           <OptionFields op={op} o={o} set={(patch) => setO((cur) => ({ ...cur, ...patch }))} />
           {op === "math" && (
             <>
@@ -359,11 +412,18 @@ export function CurveAnalysisDialog({ op, graphId, plotIds }: CurveAnalysisInit)
                 options={[
                   { value: "sd", label: "Mean with SD band" },
                   { value: "sem", label: "Mean with SEM band" },
+                  { value: "sdBars", label: "Mean with SD bars" },
+                  { value: "semBars", label: "Mean with SEM bars" },
                   { value: "mean", label: "Mean only" },
                   { value: "none", label: "Nothing (columns only)" },
                 ]}
                 onChange={setAddMean}
               />
+            </Row>
+          )}
+          {op === "average" && (
+            <Row label="" title="The averaged curves stay on the graph, unticked in its Plots list: tick them there to see them again.">
+              <CheckField label="Hide the averaged curves" checked={hideCurves && addMean !== "none"} disabled={addMean === "none"} onChange={setHideCurves} />
             </Row>
           )}
           {ownAxes && (
