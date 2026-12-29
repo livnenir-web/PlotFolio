@@ -275,3 +275,23 @@ describe("dates in an Excel file", () => {
     expect(readWorkbook(new Uint8Array(XLSX.write(wb, { type: "array", bookType: "xlsx" }))).table("S")).toEqual([["Date", "W"], ["2026-12-01", "20.1"]]);
   });
 });
+
+describe("column names that are numbers", () => {
+  const first = { headerRow: 1, unitsRow: 0, firstDataRow: 2 };
+  const none = { headerRow: 0, unitsRow: 0, firstDataRow: 1 };
+  it("takes years over rows that start with text", () => {
+    expect(guessLayout([["Year", "2023", "2024", "2025"], ["Field A", "12", "15", "19"], ["Field B", "8", "9", "14"], ["Field C", "5", "7", "6"]])).toEqual(first);
+    expect(guessLayout([["", "2023", "2024"], ["A", "12", "15"], ["B", "8", "9"]])).toEqual(first);
+  });
+  it("takes doses after a name that stands over numbers, and a matrix with a name in its corner", () => {
+    expect(guessLayout([["Time (h)", "10", "10", "20"], ["0", "1", "2", "3"], ["1", "2", "3", "4"]])).toEqual(first);
+    const m = [["y\\x (µm)", "0", "0.5", "1"], ["0", "1", "2", "3"], ["0.5", "2", "3", "4"], ["1", "2", "3", "4"]];
+    expect(guessLayout(m)).toEqual(first);
+    expect(isMatrixHeader(m)).toBe(true);
+  });
+  it("never takes data for names when nothing tells them apart", () => {
+    expect(guessLayout([["P01", "1", "2", "3"], ["P02", "4", "6", "9"], ["P03", "5", "7", "1"]])).toEqual(none);
+    expect(guessLayout([["n.d.", "3", "4"], ["1", "2", "3"], ["2", "5", "6"]])).toEqual(none);
+    expect(guessLayout([["Smith", "1987", "1999"], ["Jones", "1990", "2004"], ["Lee", "1979", "2001"]])).toEqual(none);
+  });
+});

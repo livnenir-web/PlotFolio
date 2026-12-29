@@ -105,7 +105,7 @@ export function ImportDialog({ source }: { source: ImportSource }) {
           </span>
         )}
         {matrixHeader && (
-          <span title="The corner cell is empty, the rest of this row are rising or falling numbers and the first column holds numbers too: the file looks like a matrix with its X values in this row and its Y values in the first column. The X values become the column names, and a heatmap, contour plot or 3D surface reads X from them. If the row is data after all, set Header row to 0 and First data row to this row.">
+          <span title="The corner cell is empty or holds a name, the rest of this row are rising or falling numbers and the first column holds numbers too: the file looks like a matrix with its X values in this row and its Y values in the first column. The X values become the column names, and a heatmap, contour plot or 3D surface reads X from them. If the row is data after all, set Header row to 0 and First data row to this row.">
             {" "}
             · Row {opts.headerRow} holds the X values of a matrix
           </span>

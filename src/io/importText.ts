@@ -117,18 +117,39 @@ const plainNumber = (s: string): number => {
 };
 
 /**
- * A matrix written with its coordinates: the corner cell is empty, the rest of the first row holds the X values
+ * A matrix written with its coordinates: the corner cell is empty or holds a name ("y\\x (µm)"), the rest of the first row holds the X values
  * (numbers that only rise or only fall), and the first column below holds the Y values.
  */
 export function isMatrixHeader(rows: string[][], headerRow = 1): boolean {
   const head = rows[headerRow - 1];
   const below = rows.slice(headerRow, headerRow + 5);
-  if (!head || head.length < 3 || below.length < 2 || head[0].trim() !== "") return false;
+  if (!head || head.length < 3 || below.length < 2 || (head[0].trim() !== "" && !isName(head[0]))) return false;
   const xs = head.slice(1).map(plainNumber);
   if (!xs.every(Number.isFinite)) return false;
   const rising = xs[1] > xs[0];
   for (let i = 1; i < xs.length; i++) if (rising ? !(xs[i] > xs[i - 1]) : !(xs[i] < xs[i - 1])) return false;
   return below.every((r) => Number.isFinite(plainNumber(r[0] ?? "")) && mostlyNumeric(r));
+}
+
+/** Text with a letter in it that is no word for a missing value: what a column is called. */
+const NO_VALUE = /^(?:n\.?\s?[ad]\.?|nd|err(?:or)?|none|inf(?:inity)?|overflow|missing)$/i;
+const isName = (c: string | undefined): boolean => isText(c) && /\p{L}/u.test(c!) && !NO_VALUE.test(c!.trim());
+
+const isYear = (c: string): boolean => /^(?:19|20)\d\d$/.test(c.trim());
+
+/**
+ * Column names that are numbers. Doses or temperatures after a name that stands above a column of numbers
+ * ("Time,10,10,20"); or years, also over rows that start with text ("Year,2023,2024" above "Field A,12,15"). Other
+ * numbers over rows of text stay data: nothing tells them from a table without names.
+ */
+function namesAreNumbers(rows: string[][]): boolean {
+  const [head, ...rest] = rows;
+  const below = rest.slice(0, 5);
+  const cells = head.slice(1);
+  if (cells.length < 2 || below.length < 2 || !cells.every(isNumber)) return false;
+  if (isName(head[0]) && below.every((r) => isNumber(r[0]))) return true;
+  const years = (c: string[]) => c.every(isYear) && c.every((v, i) => i === 0 || Number(v) > Number(c[i - 1]));
+  return !isNumber(head[0]) && years(cells) && below.every((r) => !years(r.slice(1)) && r.slice(1).some(isNumber));
 }
 
 export interface TableLayout {
@@ -182,6 +203,7 @@ export function guessLayout(rows: string[][], breaks: number[] = []): TableLayou
 
 function tableLayout(rows: string[][], breaks: number[] = []): TableLayout {
   const none: TableLayout = { headerRow: 0, unitsRow: 0, firstDataRow: 1 };
+  if (rows.length > 2 && namesAreNumbers(rows)) return { headerRow: 1, unitsRow: 0, firstDataRow: 2 };
   if (rows.length < 2 || mostlyNumeric(rows[0])) return none;
   const scan = Math.min(rows.length, 20);
   let data = -1;
