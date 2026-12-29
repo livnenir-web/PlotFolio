@@ -173,10 +173,15 @@ interface Start {
  * the level start both directions are tried, each from the line the data then stands on.
  */
 function* startsOf(d: Prepared, b: PeakBaseline): Generator<Start> {
-  yield { d, base: baseStart(d, b) };
-  if (b !== "line") return;
-  for (const sign of [d.sign, -d.sign as 1 | -1]) yield { d: { ...d, sign }, base: floorLine(d, sign) };
+  const level: Start = { d, base: baseStart(d, b) };
+  if (b !== "line") return yield level;
+  // the line the data keeps closest to first: from there the search is short, from the others it adds peak after peak
+  const tilted = [d.sign, -d.sign as 1 | -1].map((sign) => ({ d: { ...d, sign }, base: floorLine(d, sign) })).sort((p, q) => distance(p) - distance(q));
+  yield* distance(level) <= 1.5 * distance(tilted[0]) ? [level, ...tilted] : [...tilted, level];
 }
+
+/** How far the middle of the data is from a start line. */
+const distance = ({ d, base }: Start): number => quantile(d.y.map((v, i) => Math.abs(v - (base[0] ?? 0) - (base[1] ?? 0) * d.x[i])), 0.5);
 
 /** How much better a fit is (natural-log units of the likelihood, doubled) before another start or peak is preferred. */
 const CLEARLY = 10;
@@ -321,14 +326,8 @@ export function guessAt(x: number[], y: number[], s: PeaksSetup, centers: number
   let base = baseStart(d, s.baseline);
   if (s.baseline === "line") {
     // of the two lines the data can stand on, the one it keeps closer to
-    const off = (sign: 1 | -1) => {
-      const line = floorLine(d, sign);
-      return { sign, line, by: quantile(d.y.map((v, i) => Math.abs(v - line[0] - line[1] * d.x[i])), 0.5) };
-    };
-    const [up, down] = [off(1), off(-1)];
-    const near = up.by <= down.by ? up : down;
-    d = { ...d, sign: near.sign };
-    base = near.line;
+    const [up, down] = ([1, -1] as const).map((sign): Start => ({ d: { ...d, sign }, base: floorLine(d, sign) }));
+    ({ d, base } = distance(up) <= distance(down) ? up : down);
   }
   const above = smoothed(d.y).map((v, i) => v - (base[0] ?? 0) - (base[1] ?? 0) * d.x[i]);
   const cs = [...centers].sort((a, b) => a - b);
