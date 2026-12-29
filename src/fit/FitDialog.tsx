@@ -3,6 +3,7 @@ import { markupToPlain } from "../graph/textMarkup";
 import { CheckField, NumberField, Row, Segmented, SelectField, TextField } from "../ui/Fields";
 import { useDialogs } from "../app/dialogs";
 import { useStore } from "../model/store";
+import { curveXs, refineXs } from "./engine";
 import { BUILTIN_FUNCTIONS, extent, type FitFunctionDef } from "./functions";
 import { applyFit, canFit, computeFit, fitCurvePoints, fitData, fitInput, labelPeaks, plotResiduals, resolveFunction, type FitOutcome } from "./runFit";
 import { MAX_PEAKS, countPeaks, parsePeaksId, peakAreas, peaksDef, peaksId, type PeakBaseline, type PeakShape, type PeaksSetup } from "./peaks";
@@ -194,7 +195,7 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
         // the peaks as placed so far, drawn as the preview (after the effects that clear an old one)
         setTimeout(() => {
           const e = extent(data.x);
-          const xs = Array.from({ length: 300 }, (_, i) => e.min + ((e.max - e.min) * i) / 299);
+          const xs = refineXs(curveXs(e.min, e.max), (v) => at.fn(v, g), placed.current);
           useFitPreview.getState().set({ graphId, layerId, yAxis: source!.yAxis === "y2" ? "y2" : "y", x: xs, y: xs.map((v) => at.fn(v, g)) });
         }, 0);
       },
@@ -378,7 +379,8 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
                   </tr>
                 ))}
                 {peaks &&
-                  outcome &&
+                  // right after the function changed, the outcome is still that of the function before
+                  outcome?.def.id === functionId &&
                   peakAreas(functionId, outcome.result.params, outcome.result.cov).map((a, i) => (
                     <tr key={`area${i}`}>
                       <td className="mono" title="Area under the peak, without the baseline (from its height and width)">

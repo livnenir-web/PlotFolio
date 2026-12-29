@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { startBinCount } from "../graph/data";
 import { digitsForError, equationText, fitLabelText, formatValueError, syncPeakLabels } from "./label";
 import { countPeaks, guessAt, guessPeaks, parsePeaksId, peakAreas, peakComponents, peaksDef, peaksId, type PeaksSetup } from "./peaks";
+import { curveXs, refineXs } from "./engine";
 import { fitWithRetries } from "./runFit";
 import type { FitSpec, Layer, Plot } from "../model/types";
 
@@ -134,5 +135,51 @@ describe("startBinCount", () => {
     expect(startBinCount(v.slice(0, 12))).toBeGreaterThanOrEqual(5);
     expect(startBinCount([3, 3, 3])).toBe(10);
     expect(startBinCount([null, "x"])).toBe(10);
+  });
+});
+
+describe("peaks on a tilted baseline", () => {
+  const x = Array.from({ length: 301 }, (_, i) => i / 3);
+  const curve = (s: PeaksSetup, p: number[], sd: number, seed: number, unit = 1) => {
+    const r = noise(seed);
+    return x.map((v) => unit * (peaksDef(s).fn(v, p) + sd * r()));
+  };
+  const one: PeaksSetup = { shape: "gauss", n: 1, baseline: "line" };
+  it("finds one peak on a rising line, and a dip on a falling one", () => {
+    for (const [h, slope] of [[40, 0.5], [40, 2], [-40, -2], [40, -1]]) {
+      const y = curve(one, [50, h, 10, 100, slope], 1, 3);
+      expect(countPeaks(x, y, "gauss", "line")).toBe(1);
+      const g = guessPeaks(x, y, one);
+      expect(g[0]).toBeCloseTo(50, 0);
+      expect(g[1] / h).toBeCloseTo(1, 1);
+    }
+  });
+  it("finds two peaks on a steep line, in any units", () => {
+    for (const unit of [1, 1e-12]) {
+      const y = curve(two, [30, 40, 8, 60, 60, 10, 10, 3], 1, 5, unit);
+      expect(countPeaks(x, y, "gauss", "line")).toBe(2);
+      const g = guessPeaks(x, y, two);
+      expect(g[0]).toBeCloseTo(30, 0);
+      expect(g[3]).toBeCloseTo(60, 0);
+    }
+  });
+  it("has no areas for the result of another function", () => {
+    expect(() => peakAreas("peaks:gauss:3:line", [1, 2, 3], [[1]])).not.toThrow();
+  });
+});
+
+describe("the drawn curve", () => {
+  it("reaches the top of narrow peaks and leaves smooth curves as they were", () => {
+    const lor: PeaksSetup = { shape: "lorentz", n: 2, baseline: "none" };
+    const p = [28.4404, 1000, 0.15, 56.0989, 350, 0.2];
+    const f = (v: number) => peaksDef(lor).fn(v, p);
+    const even = curveXs(10, 80);
+    const xs = refineXs(even, f, [28.4404, 56.0989]);
+    expect(Math.max(...even.map(f))).toBeLessThan(900);
+    expect(Math.max(...xs.map(f))).toBeGreaterThan(999);
+    expect(xs.length).toBeLessThan(700);
+    expect(xs.every((v, i) => i === 0 || v > xs[i - 1])).toBe(true);
+    const smooth = curveXs(0, 10);
+    expect(refineXs(smooth, (v) => Math.exp(-v / 2), [])).toEqual(smooth);
   });
 });

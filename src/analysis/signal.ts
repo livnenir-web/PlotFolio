@@ -186,11 +186,13 @@ export interface AveragedCurves {
  * Average several (x, y) curves measured on different grids: each curve is interpolated onto a
  * common x grid. `grid`: "union" uses every x value of every curve, "first" the first curve's x,
  * "uniform" `points` evenly spaced values over the overlap of all curves.
+ * A curve that has a row at some x but no value there (NaN, an empty cell) is left out at that x and not counted:
+ * interpolation serves different grids, it never fills a gap in the data.
  */
 export function averageCurves(curves: { x: number[]; y: number[] }[], grid: "union" | "first" | "uniform" = "union", points = 200, overlapOnly = false): AveragedCurves {
   const valid = curves.filter((c) => c.x.length > 1);
   if (!valid.length) return { x: [], mean: [], sd: [], sem: [], n: [] };
-  const ranges = valid.map((c) => finiteExtent(c.x));
+  const ranges = valid.map((c) => finiteExtent(c.x.filter((_, i) => finite(c.y[i]))));
   let xs: number[];
   if (grid === "first") xs = [...valid[0].x].filter(finite).sort((a, b) => a - b);
   else if (grid === "uniform") {
@@ -204,7 +206,13 @@ export function averageCurves(curves: { x: number[]; y: number[] }[], grid: "uni
     const hi = Math.min(...ranges.map((r) => r[1]));
     xs = xs.filter((v) => v >= lo && v <= hi);
   }
-  const ys = valid.map((c) => interpolate(c.x, c.y, xs));
+  const ys = valid.map((c) => {
+    const has = new Set<number>();
+    const empty = new Set<number>();
+    c.x.forEach((v, i) => finite(v) && (finite(c.y[i]) ? has : empty).add(v));
+    const y = interpolate(c.x, c.y, xs);
+    return empty.size ? y.map((v, i) => (empty.has(xs[i]) && !has.has(xs[i]) ? NaN : v)) : y;
+  });
   const mean: number[] = [];
   const sd: number[] = [];
   const sem: number[] = [];
@@ -228,13 +236,17 @@ export function averageCurves(curves: { x: number[]; y: number[] }[], grid: "uni
   return { x: xs, mean, sd, sem, n };
 }
 
-/** FFT magnitude spectrum of a uniformly sampled signal. Returns one-sided frequency and amplitude. */
+/**
+ * FFT magnitude spectrum of a uniformly sampled signal. Returns one-sided frequency and amplitude. The transform has
+ * the length of the data (no padding with zeros, which would smear every line), and the mean is taken out first and
+ * reported at frequency 0 alone: a window would spread it over the next frequencies.
+ */
 export function fftSpectrum(x: number[], y: number[], windowFn: "none" | "hann" = "none"): { freq: number[]; amplitude: number[]; power: number[] } {
   const n0 = Math.min(x.length, y.length);
   const vals = y.slice(0, n0).map((v) => (finite(v) ? v : 0));
   const dt = n0 > 1 ? (x[n0 - 1] - x[0]) / (n0 - 1) : 1;
-  let n = 1;
-  while (n < n0) n <<= 1;
+  const n = Math.max(1, n0);
+  const mean = vals.reduce((a, b) => a + b, 0) / n;
   const re = new Float64Array(n);
   const im = new Float64Array(n);
   // amplitudes are divided by the window's sum, so a sine of amplitude A reads A with or without a window
@@ -242,10 +254,10 @@ export function fftSpectrum(x: number[], y: number[], windowFn: "none" | "hann" 
   for (let i = 0; i < n0; i++) {
     const w = windowFn === "hann" ? 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (n0 - 1 || 1)) : 1;
     wSum += w;
-    re[i] = vals[i] * w;
+    re[i] = (vals[i] - mean) * w;
   }
-  fftInPlace(re, im);
-  const half = n / 2;
+  fftAnyLength(re, im);
+  const half = Math.floor(n / 2);
   const freq: number[] = [];
   const amplitude: number[] = [];
   const power: number[] = [];
@@ -253,10 +265,56 @@ export function fftSpectrum(x: number[], y: number[], windowFn: "none" | "hann" 
   for (let k = 0; k <= half; k++) {
     freq.push((k * fs) / n);
     const mag = Math.hypot(re[k], im[k]) / (wSum || 1);
-    amplitude.push(k === 0 || k === half ? mag : 2 * mag);
+    // the highest frequency of an even number of points has no mirror image
+    amplitude.push(k === 0 ? Math.abs(mean) : 2 * k === n ? mag : 2 * mag);
     power.push(amplitude[k] ** 2);
   }
   return { freq, amplitude, power };
+}
+
+/** The discrete Fourier transform for any number of points (Bluestein: a convolution of a power-of-two length). */
+function fftAnyLength(re: Float64Array, im: Float64Array): void {
+  const n = re.length;
+  if ((n & (n - 1)) === 0) return fftInPlace(re, im);
+  let m = 1;
+  while (m < 2 * n - 1) m <<= 1;
+  const cos = new Float64Array(n);
+  const sin = new Float64Array(n);
+  // the phase π·k²/n, with k² kept below 2n so that it stays exact for long signals
+  for (let k = 0, sq = 0; k < n; k++) {
+    cos[k] = Math.cos((Math.PI * sq) / n);
+    sin[k] = Math.sin((Math.PI * sq) / n);
+    sq = (sq + 2 * k + 1) % (2 * n);
+  }
+  const ar = new Float64Array(m);
+  const ai = new Float64Array(m);
+  const br = new Float64Array(m);
+  const bi = new Float64Array(m);
+  for (let k = 0; k < n; k++) {
+    ar[k] = re[k] * cos[k] + im[k] * sin[k];
+    ai[k] = im[k] * cos[k] - re[k] * sin[k];
+    br[k] = cos[k];
+    bi[k] = sin[k];
+    if (k) {
+      br[m - k] = cos[k];
+      bi[m - k] = sin[k];
+    }
+  }
+  fftInPlace(ar, ai);
+  fftInPlace(br, bi);
+  // the inverse transform of the product: conjugate in, conjugate out
+  for (let k = 0; k < m; k++) {
+    const r = ar[k] * br[k] - ai[k] * bi[k];
+    ai[k] = -(ar[k] * bi[k] + ai[k] * br[k]);
+    ar[k] = r;
+  }
+  fftInPlace(ar, ai);
+  for (let k = 0; k < n; k++) {
+    const r = ar[k] / m;
+    const i = -ai[k] / m;
+    re[k] = r * cos[k] + i * sin[k];
+    im[k] = i * cos[k] - r * sin[k];
+  }
 }
 
 function fftInPlace(re: Float64Array, im: Float64Array): void {

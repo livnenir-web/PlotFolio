@@ -71,12 +71,15 @@ export function previewGraph(project: Project, sheet: Sheet, c: PlotChoice): Gra
   if (type === "surface3d" || type === "scatter3d") {
     make3D(d, l);
     l.frame.hMm = Math.max(l.frame.hMm, l.frame.wMm);
-    l.axes.x.title = type === "surface3d" ? "X" : title(c.xId);
-    l.axes.y.title = type === "surface3d" ? "Y" : title(ys[0]);
-    l.axes.z!.title = type === "scatter3d" ? title(c.zId) : "Z";
+    const named = type === "scatter3d" || c.matrixMode === "xyz";
+    l.axes.x.title = (named && title(c.xId)) || (type === "surface3d" ? "X" : "");
+    l.axes.y.title = named ? title(ys[0]) : "Y";
+    l.axes.z!.title = named ? title(c.zId) : "Z";
   } else if (isMatrix) {
-    l.axes.x.title = "X";
-    l.axes.y.title = "Y";
+    const named = c.matrixMode === "xyz";
+    l.axes.x.title = (named && title(c.xId)) || "X";
+    l.axes.y.title = named ? title(ys[0]) : "Y";
+    if (named && l.colorScale) l.colorScale.title = title(c.zId);
   } else if (type === "box") {
     l.axes.x.title = "";
     l.axes.y.title = valueTitle(ys.map((id) => col(id)?.units ?? ""));
@@ -87,7 +90,7 @@ export function previewGraph(project: Project, sheet: Sheet, c: PlotChoice): Gra
   } else {
     l.axes.x.title = title(c.xId);
     const leftIds = ys.filter((id) => !right.has(id));
-    l.axes.y.title = (xy ? sharedAxisTitle(leftIds.map((id) => col(id)).filter((x): x is Column => !!x)) : null) ?? title(leftIds[0] ?? ys[0]);
+    l.axes.y.title = (xy || type === "bar" ? sharedAxisTitle(leftIds.map((id) => col(id)).filter((x): x is Column => !!x)) : null) ?? (type === "bar" && ys.length > 1 ? "Value" : title(leftIds[0] ?? ys[0]));
     if (textX && xc) {
       l.axes.x.customTicks = textAxisTicks(xc, l.frame.wMm, l.axes.x.tickLabelStyle.sizePt);
       l.axes.x.customTicksMode = "replace";
@@ -97,22 +100,22 @@ export function previewGraph(project: Project, sheet: Sheet, c: PlotChoice): Gra
     if (c.titles?.x !== undefined) l.axes.x.title = c.titles.x;
     if (c.titles?.y !== undefined) l.axes.y.title = c.titles.y;
   }
+  let placed = l;
   if (type === "box" || type === "bar") {
     const room = roomForCategoryNames(project, l);
     if (room) {
       // a new layer object: the layout made to measure the names is cached on the old one
-      const wider = structuredClone(l);
-      const page = makeRoomForNames(wider, room);
-      g.layers[0] = wider;
+      placed = structuredClone(l);
+      const page = makeRoomForNames(placed, room);
+      g.layers[0] = placed;
       if (page && page > g.canvas.widthMm) g.canvas.widthMm = page;
-      return g;
     }
   }
   if (first?.histogram?.display !== "cdf") {
-    const spot = legendSpotAtCreation(project, l, g.canvas.widthMm);
+    const spot = legendSpotAtCreation(project, placed, g.canvas.widthMm);
     if (spot) {
       // a new layer object: the layout of the old one (made to find the spot) is cached on its identity
-      g.layers[0] = { ...l, legend: { ...l.legend, xMm: spot.xMm, yMm: spot.yMm } };
+      g.layers[0] = { ...placed, legend: { ...placed.legend, xMm: spot.xMm, yMm: spot.yMm } };
       if (spot.canvasWidthMm) g.canvas.widthMm = spot.canvasWidthMm;
     }
   }

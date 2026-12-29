@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { groupColumns } from "../model/plotSetup";
+import { groupColumns, subjectColumn } from "../model/plotSetup";
 import { markupToPlain } from "../graph/textMarkup";
 import { Dialog } from "../ui/Dialog";
 import { CheckField, Row, Segmented, SelectField } from "../ui/Fields";
@@ -106,7 +106,17 @@ export function CompareDialog({ init }: { init: CompareInit }) {
   });
   const cols = useMemo(() => candidates.filter((c) => picked.includes(c.key)), [candidates, picked]);
   const [test, setTest] = useState<Test>(() => init.test ?? (fromGraph && cols.length >= 2 && cols.every((c) => c.type === "histogram") ? "ks" : picked.length > 2 ? "anova" : "t"));
-  const [tKind, setTKind] = useState<TTestKind>("welch");
+  // a figure that joins the rows already says that they belong together
+  const [tKind, setTKind] = useState<TTestKind>(() => {
+    const plots = fromGraph ? graph!.layers.flatMap((l) => l.plots) : [];
+    const joined = (c: Candidate) => plots.some((p) => p.id === c.plotId && p.type === "box" && p.box?.style === "points" && !!p.box.joined);
+    return cols.length >= 2 && cols.every(joined) ? "paired" : "welch";
+  });
+  // the same subjects in every column: said in one line, the test stays the user's choice
+  const subjects = useMemo(() => {
+    const sh = cols.length >= 2 && cols.every((c) => c.sheetId === cols[0].sheetId) ? project.sheets.find((s) => s.id === cols[0].sheetId) : undefined;
+    return sh ? subjectColumn(sh, cols.map((c) => c.colId)) : null;
+  }, [project.sheets, cols]);
   const [postHoc, setPostHoc] = useState<"tukey" | "holm">("tukey");
   const [labelMode, setLabelMode] = useState<"stars" | "p">("stars");
   const [onlySig, setOnlySig] = useState(false);
@@ -163,6 +173,7 @@ export function CompareDialog({ init }: { init: CompareInit }) {
   }, [project, cols, test, init.graphId, init.layerId]);
   if (!sheet && !fromGraph) return null;
   const result = typeof outcome === "string" ? null : outcome;
+  const pairedTest = test === "t" && tKind === "paired" && cols.every((c) => c.sheetId === cols[0]?.sheetId);
   const labelOf = (p: number) => (labelMode === "stars" ? stars(p) : formatP(p));
   const targetKey = target !== null && (target === "new" || targets.some((t) => `${t.graphId}/${t.layerId}` === target)) ? target : targets[0] ? `${targets[0].graphId}/${targets[0].layerId}` : "new";
 
@@ -173,7 +184,7 @@ export function CompareDialog({ init }: { init: CompareInit }) {
       let graphId: string;
       let layerId: string;
       if (targetKey === "new") {
-        const kind = plotKind(test === "ks" ? "cdf" : "box");
+        const kind = plotKind(test === "ks" ? "cdf" : pairedTest ? "paired" : "box");
         if (cols.every((c) => c.sheetId === cols[0].sheetId)) {
           graphId = st.plotColumns(cols[0].sheetId, cols.map((c) => c.colId), null, null, kind.type, kind.apply);
           layerId = useStore.getState().project.graphs.find((g) => g.id === graphId)!.layers[0].id;
@@ -321,6 +332,14 @@ export function CompareDialog({ init }: { init: CompareInit }) {
               />
             </Row>
           )}
+          {test === "t" && tKind !== "paired" && subjects && (
+            <div className="note" style={{ display: "flex", alignItems: "center", gap: 8, margin: "0 0 8px" }}>
+              <span>These columns look paired: “{subjects.longName || "a column"}” names each row once.</span>
+              <button className="btn" onClick={() => setTKind("paired")} title="Compare each row with itself: the test for the same subjects measured twice">
+                Use paired test
+              </button>
+            </div>
+          )}
           {test === "anova" && (
             <Row label="Pairs by">
               <SelectField
@@ -396,7 +415,7 @@ export function CompareDialog({ init }: { init: CompareInit }) {
           <Row label="Add to">
             <SelectField
               value={targetKey}
-              options={[...targets.map((t) => ({ value: `${t.graphId}/${t.layerId}`, label: t.name })), { value: "new", label: test === "ks" ? "A new graph of the cumulative distributions" : "A new box plot of these groups" }]}
+              options={[...targets.map((t) => ({ value: `${t.graphId}/${t.layerId}`, label: t.name })), { value: "new", label: test === "ks" ? "A new graph of the cumulative distributions" : pairedTest ? "A new paired plot of these groups" : "A new box plot of these groups" }]}
               onChange={setTarget}
             />
           </Row>

@@ -98,6 +98,23 @@ export function plotRowIndices(project: Project, plot: Plot): number[] {
   return rows;
 }
 
+/** A curve with its gaps: like getPlotData, but rows with an x and no y are kept (y = NaN), so averaging can leave them out. */
+export function getCurveWithGaps(project: Project, plot: Plot): { x: number[]; y: number[] } {
+  const sheet = project.sheets.find((s) => s.id === plot.source.sheetId);
+  const yc = col(sheet, plot.source.yColId);
+  const xc = col(sheet, plot.source.xColId);
+  if (plot.type === "fitCurve" || !yc || !xc) return getPlotData(project, plot);
+  const x: number[] = [];
+  const y: number[] = [];
+  xc.values.forEach((v, i) => {
+    const xv = num(v);
+    if (!Number.isFinite(xv)) return;
+    x.push(xv);
+    y.push(num(yc.values[i]));
+  });
+  return { x, y };
+}
+
 const rowPointCache = new WeakMap<XYData, number[]>();
 
 /**

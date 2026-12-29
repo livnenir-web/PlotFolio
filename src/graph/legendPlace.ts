@@ -100,7 +100,7 @@ export function valueTitle(units: string[]): string {
  */
 export function legendSpotAtCreation(project: Project, layer: Layer, canvasWidthMm: number): LegendSpot | null {
   if (!layer.legend.visible || layer.view3d) return null;
-  if (layer.plots.some((p) => p.type === "bar" || p.type === "box" || p.type === "heatmap" || p.type === "contour" || p.type === "surface3d" || p.type === "scatter3d")) return null;
+  if (layer.plots.some((p) => p.type === "box" || p.type === "heatmap" || p.type === "contour" || p.type === "surface3d" || p.type === "scatter3d")) return null;
   const ll = layoutLayer(project, layer);
   const { w, h } = ll.legend;
   if (!ll.legend.entries.length) return null;
@@ -109,8 +109,33 @@ export function legendSpotAtCreation(project: Project, layer: Layer, canvasWidth
   // what is drawn, in canvas mm: points, the segments between them, histogram bars
   const pts: { x: Float64Array; y: Float64Array; line: boolean }[] = [];
   const bars: Rect[] = [];
+  // bars: from the base line to the end of the error bar; stacked ones up to the top of the stack
+  const stacks = new Map<number, [number, number]>();
+  ll.barPlots.forEach((p, k) => {
+    const d = ll.data.get(p.id);
+    const shared = ll.barPlots[0].bar;
+    if (!d || !shared) return;
+    const cat = ll.horizontalBars ? ll.y.scale : ll.x.scale;
+    const val = ll.horizontalBars ? ll.x.scale : p.yAxis === "y2" && ll.y2 ? ll.y2.scale : ll.y.scale;
+    const zero = val.map(0) ?? val.map(Math.min(val.from, val.to));
+    const wide = shared.stacked ? shared.width : shared.width / ll.barPlots.length;
+    d.x.forEach((c, i) => {
+      const v = d.y[i];
+      const e = p.errorBars.show && d.yErr ? d.yErr[i] : 0;
+      const sum = stacks.get(c) ?? [0, 0];
+      const base = shared.stacked ? sum[v < 0 ? 1 : 0] : 0;
+      if (shared.stacked) stacks.set(c, v < 0 ? [sum[0], sum[1] + v] : [sum[0] + v, sum[1]]);
+      const left = c - shared.width / 2 + (shared.stacked ? 0 : k * wide);
+      const a = cat.map(left);
+      const b = cat.map(left + wide);
+      const ends = [zero, val.map(base + v - e), val.map(base + v + e)].filter((r): r is number => r !== null);
+      if (a === null || b === null || !ends.length) return;
+      const [c0, c1, v0, v1] = [Math.min(a, b), Math.max(a, b), Math.min(...ends), Math.max(...ends)];
+      bars.push(ll.horizontalBars ? { x0: v0, x1: v1, y0: c0, y1: c1 } : { x0: c0, x1: c1, y0: v0, y1: v1 });
+    });
+  });
   for (const p of layer.plots) {
-    if (!p.visible) continue;
+    if (!p.visible || p.type === "bar") continue;
     // a plot on the right axis is drawn against that axis's scale
     const onRight = p.yAxis === "y2" && !!ll.y2;
     const bins = ll.bins.get(p.id);

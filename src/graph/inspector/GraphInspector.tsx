@@ -1040,8 +1040,8 @@ function PlotInspector({ graph, layer, plot }: { graph: Graph; layer: Layer; plo
       {(isMatrix || is3dScatter) && <ColormapFields plot={plot} upd={upd} />}
       {plot.type === "contour" && <ContourFields plot={plot} upd={upd} />}
       {plot.type === "surface3d" && <SurfaceFields plot={plot} upd={upd} />}
-      {isBar && <BarFields plot={plot} upd={upd} updAllBars={(fn) => st.getState().updateLayer(graph.id, layer.id, (l) => l.plots.filter((p) => p.type === "bar").forEach((p) => p.bar && fn(p.bar)))} sheet={sheet} />}
-      {isBox && <BoxFields plot={plot} upd={upd} />}
+      {isBar && <BarFields plot={plot} upd={upd} updAllBars={(fn) => st.getState().updateLayer(graph.id, layer.id, (l) => l.plots.filter((p) => p.type === "bar").forEach((p) => p.bar && fn(p.bar)))} setHorizontal={(on) => turnBars(graph.id, layer.id, on)} sheet={sheet} />}
+      {isBox && <BoxFields plot={plot} upd={upd} updAllBoxes={(fn) => st.getState().updateLayer(graph.id, layer.id, (l) => l.plots.filter((p) => p.type === "box").forEach((p) => p.box && fn(p.box)))} />}
       {((xyLike && plot.showMarkers) || isFunc || isBox || is3dScatter) && (
         <Group title={isBox ? "Symbols" : "Symbol"}>
           {!xyLike && !isBox && (
@@ -2198,4 +2198,22 @@ function TextInspector({ graph, layer, text }: { graph: Graph; layer: Layer; tex
       </Group>
     </InspectorPanel>
   );
+}
+
+/** Horizontal or vertical bars for a whole layer: the axis titles change places with the axes. One undo step. */
+function turnBars(graphId: string, layerId: string, horizontal: boolean): void {
+  const layerNow = () => useStore.getState().project.graphs.find((g) => g.id === graphId)?.layers.find((l) => l.id === layerId);
+  const lg = layerNow()?.legend;
+  const untouched = !!lg?.auto && lg.auto.xMm === lg.xMm && lg.auto.yMm === lg.yMm;
+  oneUndoStep(() => {
+    useStore.getState().updateLayer(graphId, layerId, (l) => {
+      const bars = l.plots.filter((p) => p.type === "bar" && p.bar);
+      if (!bars.length || !!(bars.find((p) => p.visible) ?? bars[0]).bar!.horizontal === horizontal) return;
+      for (const p of bars) p.bar!.horizontal = horizontal;
+      // each title stays with what it names
+      [l.axes.x.title, l.axes.y.title] = [l.axes.y.title, l.axes.x.title];
+    });
+    // a legend still where the app put it looks for a free place again; one the user moved stays
+    if (untouched) useStore.getState().settleLegend(graphId, layerId, true);
+  });
 }

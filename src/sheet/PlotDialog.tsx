@@ -69,8 +69,13 @@ export function PlotDialog({ sheetId }: { sheetId: string }) {
   // the error column of each Y column: what the user chose here, else the one marked or named as its errors
   const [errChoice, setErrChoice] = useState<Record<string, string>>({});
   const [xId, setXId] = useState<string>(initialX);
-  const [zId, setZId] = useState<string>("");
-  const [layoutMode, setLayoutMode] = useState<"block" | "xyz">("block");
+  // a table of exactly three columns of numbers is a list of points for a map (x, y, value), not a grid
+  const [xyzCol] = useState(() => {
+    const cols = sheet ? sheet.columns.filter(hasNumbers) : [];
+    return cols.length === 3 && cols[0].id === initialX && !cols.slice(1).every((c) => c.longName.trim() !== "" && Number.isFinite(Number(c.longName))) ? cols[2].id : "";
+  });
+  const [zId, setZId] = useState<string>(xyzCol);
+  const [layoutMode, setLayoutMode] = useState<"block" | "xyz">(xyzCol ? "xyz" : "block");
   // a long recording is a line: 200 000 symbols are a slow, solid band
   const [kindId, setKindId] = useState(() => (sheet && sheetRows(sheet) > LONG_RECORDING_ROWS ? "line" : "scatter"));
   const [splitId, setSplitId] = useState<string>(longFormat?.byId ?? "");
@@ -110,7 +115,8 @@ export function PlotDialog({ sheetId }: { sheetId: string }) {
   const yErrKey = JSON.stringify(yErr ?? null);
   const project = useStore((s) => s.project);
   // split by a text column: the groups become columns of a copy of the sheet for the preview, of the sheet itself on Plot
-  const canSplit = type === "scatter" || type === "line" || type === "lineScatter" || type === "bar" || type === "histogram" || type === "box";
+  const paired = kind.id === "paired"; // rows are subjects: splitting a long table would lose which value belongs to whom
+  const canSplit = !paired && (type === "scatter" || type === "line" || type === "lineScatter" || type === "bar" || type === "histogram" || type === "box");
   const splitOn = canSplit && !!splitId;
   const splitX = groupKind ? null : xId || null;
   const yKey = yIds.join(",");
@@ -163,7 +169,7 @@ export function PlotDialog({ sheetId }: { sheetId: string }) {
   const xyz = matrix && layoutMode === "xyz";
   const needsZ = xyz || type === "scatter3d";
   const noXy = type === "histogram" || type === "box";
-  const ready = splitOn ? !!split : matrix && !xyz ? true : needsZ ? yIds.length === 1 && !!zId : yIds.length > 0;
+  const ready = splitOn ? !!split : matrix && !xyz ? true : needsZ ? yIds.length === 1 && !!zId : yIds.length > (paired ? 1 : 0);
   const splitCols = canSplit ? splitCandidates(sheet) : [];
   const splitCol = splitOn ? sheet.columns.find((c) => c.id === splitId) : undefined;
   const splitRepeats = splitOn && !!splitX && hasRepeatedX(sheet, splitId, splitX);
@@ -273,6 +279,7 @@ export function PlotDialog({ sheetId }: { sheetId: string }) {
           </div>
         </Row>
       )}
+      {paired && yIds.length < 2 && <div className="note">Tick at least two columns: one for each measurement of the same subjects.</div>}
       {splitCols.length > 0 && (
         <Row label="Split by" title="For a table with one row per measurement: one curve (or one box, one histogram) for each value of this column. The split data is added to the sheet as new columns, which the figure then reads, so fits and comparisons work on them like on any column.">
           <SelectField value={splitOn ? splitId : ""} options={[{ value: "", label: "None" }, ...splitCols.map((c) => ({ value: c.id, label: `${colLabel(sheet.columns.indexOf(c))} (${splitValues(c).length} values)` }))]} onChange={setSplitId} />

@@ -42,6 +42,19 @@ const ICONS: Record<string, ReactNode> = {
   cdf: <path d="M3 26h7v-5h6v-8h6V7h7V4h12" />,
   box: <path d="M9 10h10v11H9zM9 16h10M14 10V4M14 21v5M11 4h6M11 26h6M26 7h10v12H26zM26 12h10M31 7V3M31 19v6M28 3h6M28 25h6" />,
   violin: <path d="M14 3c0 7-7 8-7 13s7 4 7 11c0-7 7-6 7-11s-7-6-7-13zM31 5c0 5-6 7-6 10s6 5 6 11c0-6 6-8 6-11s-6-5-6-10z" />,
+  paired: (
+    <>
+      <path d="M10 6 34 11M10 14 34 9M10 19 34 24M10 25 34 18" opacity="0.6" strokeWidth="1.2" />
+      <g fill="currentColor" stroke="none">
+        {[6, 14, 19, 25].map((y) => (
+          <circle key={y} cx="10" cy={y} r="2.1" />
+        ))}
+        {[11, 9, 24, 18].map((y) => (
+          <circle key={y} cx="34" cy={y} r="2.1" />
+        ))}
+      </g>
+    </>
+  ),
   points: (
     <>
       <g fill="currentColor" stroke="none">

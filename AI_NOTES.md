@@ -413,6 +413,23 @@ in the fallback font there (Arial).
 - Box-type plots have three styles (`plot.box.style`: box, violin, points), all `type: "box"`, so categories, extents
   and brackets work for each; the violin outline is `density()` in `graph/violin.ts` (cached on `BoxStats.values`).
   A CDF is a histogram with `histogram.display: "cdf"`: `histogramBins` then returns one step per distinct value.
+- Paired data: `plot.box.joined` (Points style; the "Paired" kind of the gallery, "Join rows" in the inspector, set on
+  every group of the layer). `PairLinesG` draws one line per sheet row between neighboring joined groups of one sheet,
+  under the points, which then stand in line. Compare Groups says in one line when columns look paired
+  (`subjectColumn` in `model/plotSetup.ts`: full rows and a column that names each row once) and leaves the test to
+  the user; it starts with the paired test only when the figure itself joins the rows. "Paired" offers no Split by:
+  the split columns of a long table do not say which values belong to one subject.
+- Filled contours: `levelAreas` (`graph/contour.ts`) gives for each level the area at or above it as closed loops whose
+  edges are the isolines; `bandAreas` (`plots2d.tsx`) paints them over each other, on the grid continued by half a cell
+  (`paddedMatrix`). Grids above 40 000 values, axes with breaks and unordered coordinates are drawn as cells.
+- Bars: the Y title is what the series share, else "Value"; `legendSpotAtCreation` knows bars; turning the bars
+  (`turnBars`) swaps the axis titles with them, and `automaticNames` reads horizontal bars the same way.
+- `ErrorBoundary` (`src/app/ErrorBoundary.tsx`) wraps the whole window: an error while drawing shows a message with
+  "Go on" and "Save project" instead of an empty window. "Go on" closes dialogs and panels; the project is untouched.
+- Fits: `refineXs` adds points where a fitted curve bends (narrow peaks keep their height; smooth curves keep their 300
+  points). Peaks on a straight baseline are searched for from three starts (`startsOf` in `fit/peaks.ts`), because a
+  tilt hides which way they point. `averageCurves` takes gaps as NaN and leaves them out of mean and N (pass
+  `getCurveWithGaps`, not `getPlotData`). `fftSpectrum` transforms the true length of the data and removes the mean first.
 - A new statistical test: the maths in `compare.ts` (+ `distributions.ts`), a reference case from SciPy in
   `compare.reference.json` / `compare.test.ts`, then a choice in `CompareDialog.tsx`. Brackets are shapes of kind
   `bracket` (label, `labelStyle`, tick length in `headSizeMm`); those attached to the axes (`coord: "data"`) count

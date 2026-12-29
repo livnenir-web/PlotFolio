@@ -117,6 +117,36 @@ export function groupColumns(sheet: Sheet): Column[] {
   return sheet.columns.filter((c) => hasNumbers(c) && (c.designation === "Y" || (c.designation === "X" && !monotonic(c.values))));
 }
 
+/** Names a column of running numbers has when it lists the subjects of a study. */
+const SUBJECT_NAME = /^(?:id|subject|patient|participant|animal|mouse|rat|donor|sample|volunteer|case|pair)\b/i;
+
+/**
+ * The column that names the subjects when these columns look like repeated measurements of the same ones: every row
+ * holds a number in all of them or in none, at least three rows do, and another column names each such row once.
+ * null when they do not. Only ever used to point out the paired test, never to choose it.
+ */
+export function subjectColumn(sheet: Sheet, colIds: string[]): Column | null {
+  const cols = colIds.map((id) => sheet.columns.find((c) => c.id === id));
+  if (cols.length < 2 || !cols.every((c): c is Column => !!c)) return null;
+  const n = Math.max(...cols.map((c) => c.values.length));
+  const rows: number[] = [];
+  for (let r = 0; r < n; r++) {
+    const k = cols.filter((c) => isNumber(c.values[r])).length;
+    if (k === cols.length) rows.push(r);
+    else if (k > 0) return null;
+  }
+  if (rows.length < 3) return null;
+  return (
+    sheet.columns.find((c) => {
+      if (colIds.includes(c.id)) return false;
+      const names = rows.map((r) => c.values[r]);
+      if (names.some((v) => v === null || v === undefined || String(v).trim() === "")) return false;
+      const text = names.every((v) => typeof v === "string");
+      return (text || SUBJECT_NAME.test(c.longName.trim())) && new Set(names.map(String)).size === names.length;
+    }) ?? null
+  );
+}
+
 /** Ids in the order of the sheet's columns: plots are drawn in sheet order, whichever box was ticked first. */
 export function inSheetOrder(sheet: Sheet, ids: string[]): string[] {
   const pos = new Map(sheet.columns.map((c, i) => [c.id, i]));

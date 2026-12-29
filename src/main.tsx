@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./app/App";
 import { PopoutApp } from "./app/PopoutApp";
+import { ErrorBoundary } from "./app/ErrorBoundary";
 import { popoutTarget } from "./app/popout";
 import { layoutStats } from "./graph/layout";
 import { renderStats } from "./graph/render/GraphSvg";
@@ -27,5 +28,7 @@ initAppearance();
 const popout = popoutTarget();
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <React.StrictMode>{popout ? <PopoutApp tab={popout} /> : <App />}</React.StrictMode>,
+  <React.StrictMode>
+    <ErrorBoundary>{popout ? <PopoutApp tab={popout} /> : <App />}</ErrorBoundary>
+  </React.StrictMode>,
 );

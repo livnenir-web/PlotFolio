@@ -342,6 +342,13 @@ export interface BoxOptions {
    * slim box inside) or every data point with a line at the median.
    */
   style?: "box" | "violin" | "points";
+  /**
+   * Points style only: the values of one sheet row are joined by a line from group to group (before / after on the
+   * same subjects). Set on every group that takes part; the points then stand in line instead of being spread.
+   */
+  joined?: boolean;
+  /** color of the joining lines (default gray) */
+  joinColor?: string;
 }
 
 export interface SurfaceOptions {

@@ -5,7 +5,7 @@ import { useDialogs } from "../app/dialogs";
 import { oneUndoStep, useStore } from "../model/store";
 import { newColumn, uid, uniqueName } from "../model/defaults";
 import type { Column, PlotSource, PlotType, Project, Sheet } from "../model/types";
-import { getPlotData } from "../graph/data";
+import { getCurveWithGaps, getPlotData } from "../graph/data";
 import { ecdf } from "./compare";
 import { averageCurves, fftSpectrum } from "./signal";
 import { curvesForAnalysis, curvesToAverage, dataCurves, useOfOp, type GraphCurve } from "./graphCurves";
@@ -118,7 +118,7 @@ export function CurveAnalysisDialog({ op, graphId, plotIds }: CurveAnalysisInit)
       const alone = [...parts].find(([, cs]) => cs.length < 2);
       if (alone) return setError(byGroup ? `“${alone[0]}” holds one curve only: give it the group of others, or untick it.` : "Tick at least two curves.");
       const runs = [...parts].map(([group, cs]) => {
-        const a = averageCurves(cs.map((c) => getPlotData(p, c.plot)), o.grid, o.points, o.overlapOnly);
+        const a = averageCurves(cs.map((c) => getCurveWithGaps(p, c.plot)), o.grid, o.points, o.overlapOnly);
         // names and units follow the columns of the first curve that reads a sheet; its sheet takes the result
         const first = curveColumns(p, cs.find((c) => c.plot.type !== "fitCurve") ?? cs[0]);
         // the name on the figure is markup (it may hold italics or a raised part), the column's name plain text

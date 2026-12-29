@@ -7,7 +7,7 @@ import { markerRadiusMm, valueAxisOf } from "../layout";
 import { pointOfRow } from "../data";
 import { errorArm } from "../paths";
 import { escapeMarkup } from "../../model/markupEscape";
-import { autoLevels, isolines } from "../contour";
+import { autoLevels, isolines, levelAreas, paddedMatrix } from "../contour";
 import { MarkupText, measureMarkupMm } from "../textMarkup";
 import { fmtMm, ptToMm } from "../units";
 import { isLogScale } from "../ticks";
@@ -237,6 +237,26 @@ export function contourLevels(ll: LayerLayout, plot: Plot): number[] {
   return autoLevels(mapper?.min ?? m.zMin, mapper?.max ?? m.zMax, c.levelCount);
 }
 
+/**
+ * The bands of a filled contour plot: for each level the whole area at or above it, drawn over the one below, so no
+ * seams show between them. The grid is continued by half a cell to the edge the axes end at. Returns null for grids
+ * drawn as cells instead (more than 40 000 values, coordinates out of order, or a place the axes cannot show).
+ */
+function bandAreas(m: MatrixData, xs: AxisScale, ys: AxisScale, levels: number[]): { grid: MatrixData; paths: string[] } | null {
+  if (m.x.length * m.y.length > 40000) return null;
+  const grid = paddedMatrix(m, (v) => xs.map(v) !== null, (v) => ys.map(v) !== null);
+  if (!grid) return null;
+  const px = grid.x.map((v) => xs.map(v));
+  const py = grid.y.map((v) => ys.map(v));
+  if (px.some((v) => v === null) || py.some((v) => v === null) || xs.gaps.length || ys.gaps.length) return null;
+  const paths = [-Infinity, ...levels].map((lv) =>
+    levelAreas(grid.x, grid.y, grid.z, lv)
+      .map((loop) => `M${loop.map(([a, b]) => `${fmtMm(xs.map(a)!)} ${fmtMm(ys.map(b)!)}`).join("L")}Z`)
+      .join(""),
+  );
+  return { grid, paths };
+}
+
 export function ContourG({ ll, plot }: { ll: LayerLayout; plot: Plot }) {
   const m = ll.matrices.get(plot.id);
   const mapper = ll.colors.get(plot.id);
@@ -254,13 +274,17 @@ export function ContourG({ ll, plot }: { ll: LayerLayout; plot: Plot }) {
       return (lo + hi) / 2;
     };
   }, [levels, mapper]);
-  if (!m || !c || !mapper) return null;
   const xs = ll.x.scale;
   const ys = plot.yAxis === "y2" && ll.y2 ? ll.y2.scale : ll.y.scale;
+  const filled = !!c?.filled;
+  // the bands as areas whose edges are the contour lines; null: a grid too large or too irregular for that
+  const bands = useMemo(() => (m && mapper && filled ? bandAreas(m, xs, ys, levels) : null), [m, mapper, filled, xs, ys, levels]);
+  if (!m || !c || !mapper) return null;
   const lw = ptToMm(plot.line.widthPt);
   const lines = c.showLines
     ? levels.map((lv) => {
-        const polys = isolines(m.x, m.y, m.z, lv);
+        const grid = bands?.grid ?? m;
+        const polys = isolines(grid.x, grid.y, grid.z, lv);
         const d = polys
           .map((poly) => {
             let path = "";
@@ -318,7 +342,12 @@ export function ContourG({ ll, plot }: { ll: LayerLayout; plot: Plot }) {
     : null;
   return (
     <>
-      {c.filled && (
+      {bands && (
+        <g className="bands" stroke="none" fillRule="evenodd">
+          {bands.paths.map((d, i) => (d ? <path key={i} d={d} fill={mapper(bandValue(i === 0 ? -Infinity : levels[i - 1]))} /> : null))}
+        </g>
+      )}
+      {c.filled && !bands && (
         <g className="bands" shapeRendering="crispEdges">
           <CellsG m={m} xs={xs} ys={ys} mapper={mapper} quantize={bandValue} />
         </g>
@@ -489,6 +518,46 @@ function Clipped({ clip, children }: { clip?: string; children: React.ReactNode 
   return kids.length ? <g clipPath={`url(#${clip})`}>{kids}</g> : null;
 }
 
+const joins = (p: Plot) => p.visible && p.type === "box" && p.box?.style === "points" && !!p.box.joined;
+/** Does this layer join the rows of its groups (paired data)? */
+export const hasPairLines = (ll: LayerLayout): boolean => ll.layer.plots.filter(joins).length > 1;
+
+/**
+ * Paired data: for every sheet row a line from group to group, under the points. A line runs between neighboring
+ * joined groups of one sheet; where a row has no value in one of them, its line has a gap.
+ */
+export function PairLinesG({ ll }: { ll: LayerLayout }) {
+  const groups = ll.layer.plots.filter((p) => p.visible && p.type === "box");
+  const horizontal = ll.horizontalBars;
+  const cat = horizontal ? ll.y.scale : ll.x.scale;
+  const at = (p: Plot) => {
+    const val = horizontal ? ll.x.scale : p.yAxis === "y2" && ll.y2 ? ll.y2.scale : ll.y.scale;
+    const d = ll.data.get(p.id);
+    const rows = new Map<number, string>();
+    const c = cat.map(groups.indexOf(p) + 1);
+    if (d && c !== null)
+      d.x.forEach((row, i) => {
+        const v = val.map(d.y[i]);
+        if (v !== null) rows.set(row, horizontal ? `${fmtMm(v)} ${fmtMm(c)}` : `${fmtMm(c)} ${fmtMm(v)}`);
+      });
+    return rows;
+  };
+  const joined = groups.filter(joins);
+  return (
+    <g className="pair-lines" fill="none">
+      {joined.slice(1).map((b, k) => {
+        const a = joined[k];
+        if (a.source.sheetId !== b.source.sheetId) return null;
+        const to = at(b);
+        let d = "";
+        for (const [row, p] of at(a)) if (to.has(row)) d += `M${p}L${to.get(row)}`;
+        const fade = Math.min(ll.anim?.plotOpacity.get(a.id) ?? 1, ll.anim?.plotOpacity.get(b.id) ?? 1);
+        return d ? <path key={b.id} d={d} stroke={b.box?.joinColor ?? "#8c8c8c"} strokeWidth={ptToMm(b.line.widthPt) * 0.6} opacity={fade < 1 ? fade : undefined} /> : null;
+      })}
+    </g>
+  );
+}
+
 export function BoxG({ ll, plot }: { ll: LayerLayout; plot: Plot }) {
   const st = ll.boxes.get(plot.id);
   const box = plot.box;
@@ -530,6 +599,17 @@ export function BoxG({ ll, plot }: { ll: LayerLayout; plot: Plot }) {
         <path d={markerPath("square", horizontal ? mean : c!, horizontal ? c! : mean, Math.max(r, 0.5))} />
       </g>
     );
+    if (style === "points" && box.joined) {
+      // in line, so each point sits at the end of its line
+      return (
+        <>
+          <g className="data" fill={plot.color} stroke="none">
+            <path d={st.values.map((o) => { const v = val.map(o); return v === null ? "" : markerPath("circle", horizontal ? v : c!, horizontal ? c! : v, Math.max(r, 0.35)); }).join("")} />
+          </g>
+          {meanMark}
+        </>
+      );
+    }
     if (style === "points") {
       return (
         <>

@@ -7,7 +7,7 @@ import { fmtMm, ptToMm } from "../units";
 import { bandPath as areaPath, cutPolylineEnd, dashArray, errorArm, lineEndOf, linePath, type Pt, smoothPath, shapeSmoothing } from "../paths";
 import { isLogScale } from "../ticks";
 import { peakComponents } from "../../fit/peaks";
-import { BarG, BoxG, ColorScaleG, ContourG, HeatmapG, barPatternId } from "./plots2d";
+import { BarG, BoxG, PairLinesG, hasPairLines, ColorScaleG, ContourG, HeatmapG, barPatternId } from "./plots2d";
 import type { AxisScale } from "../scales";
 import { escapeMarkup } from "../../model/markupEscape";
 import { Layer3DG } from "./Layer3D";
@@ -204,6 +204,7 @@ const LayerG = memo(function LayerG({ ll, index, graphId, sel, layerMode, intera
         <>
           {[ll.x, ll.y, ll.y2].map((ag) => (ag ? <GridG key={ag.which} ll={ll} ag={ag} /> : null))}
           <g className="plots" clipPath={front ? undefined : `url(#${clipId})`}>
+            {hasPairLines(ll) && <Clipped clip={front ? clipId : undefined}><PairLinesG ll={ll} /></Clipped>}
             {layer.plots.map((p) => (
               <PlotG key={p.id} ll={ll} plot={p} graphId={graphId} selected={isSel(sel, (x) => x.kind === "plot" && x.plotId === p.id)} interactive={interactive} pd={pd} dbl={dbl} clip={front ? clipId : undefined} />
             ))}

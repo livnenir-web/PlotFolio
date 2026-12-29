@@ -1085,16 +1085,24 @@ export const useStore = create<AppState>()(
                   const yc = sheet.columns.find((c) => c.id === src.yColId);
                   if (xc) l.axes.x.title = axisTitleFor(xc, sheet.columns.indexOf(xc));
                   if (yc && type === "scatter3d") l.axes.y.title = axisTitleFor(yc, sheet.columns.indexOf(yc));
+                  const named = type === "scatter3d" || src.matrix?.mode === "xyz";
                   if (type === "surface3d") {
-                    l.axes.x.title = "X";
-                    l.axes.y.title = "Y";
+                    // a block of columns has no names for its axes; X, Y and Z columns do
+                    l.axes.x.title = named && xc ? axisTitleFor(xc, sheet.columns.indexOf(xc)) : "X";
+                    l.axes.y.title = named && yc ? axisTitleFor(yc, sheet.columns.indexOf(yc)) : "Y";
                   }
-                  l.axes.z!.title = type === "scatter3d" && zIdx >= 0 ? axisTitleFor(sheet.columns[zIdx], zIdx) : "Z";
+                  l.axes.z!.title = named && zIdx >= 0 ? axisTitleFor(sheet.columns[zIdx], zIdx) : "Z";
                 }
               }
             } else if (isMatrix && l.plots.length === 0) {
-              l.axes.x.title = "X";
-              l.axes.y.title = "Y";
+              const nameOf = (id: string | null | undefined) => {
+                const i = sheet && src.matrix?.mode === "xyz" ? sheet.columns.findIndex((c) => c.id === id) : -1;
+                return i >= 0 ? axisTitleFor(sheet!.columns[i], i) : null;
+              };
+              l.axes.x.title = nameOf(src.xColId) ?? "X";
+              l.axes.y.title = nameOf(src.yColId) ?? "Y";
+              const of = nameOf(src.zColId ?? src.matrix?.zColId);
+              if (of && !l.colorScale) l.colorScale = { ...defaultColorScale(d, l.frame), title: of };
             } else if (type === "bar" && l.plots.length === 0 && sheet) {
               const xc = sheet.columns.find((c) => c.id === src.xColId);
               l.axes.x.title = xc ? axisTitleFor(xc, sheet.columns.indexOf(xc)) : "";
@@ -1149,10 +1157,16 @@ export const useStore = create<AppState>()(
                 const g = graphOf(p, graphId!);
                 const l = layerOf(g, layerId!);
                 if (type === "box") l.axes.y.title = valueTitle(units);
+                else {
+                  // several series share the axis: what they have in common, not the name of the first
+                  const cols = yColIds.map((id) => sheet.columns.find((c) => c.id === id)).filter((c): c is Column => !!c);
+                  if (cols.length > 1) l.axes.y.title = sharedAxisTitle(cols) ?? "Value";
+                }
                 setTitles(l);
                 const page = room ? makeRoomForNames(l, room) : null;
                 if (page && page > g.canvas.widthMm) g.canvas.widthMm = page;
               });
+              if (type === "bar") get().settleLegend(graphId!, layerId!, true);
             } else if (empty && opts?.titles) mutate((p) => setTitles(layerOf(graphOf(p, graphId!), layerId!)));
             return graphId;
           }
@@ -1302,15 +1316,17 @@ export function automaticNames(p: Project, graph: Graph): { plots: Map<string, s
       const i = sheet ? sheet.columns.findIndex((c) => c.id === x.source.yColId) : -1;
       if (sheet && i >= 0) plots.set(x.id, columnPlotName(sheet.columns[i], i));
     }
+    // horizontal bars: the values run along X and the categories along Y
+    const sideways = !!data.find((x) => x.visible && x.type === "bar")?.bar?.horizontal;
     for (const key of ["y", "y2"] as const) {
       const t = titleOfPlots(p, data.filter((x) => (x.yAxis === "y2") === (key === "y2")));
-      if (t) axes.set(`${l.id}:${key}`, t);
+      if (t) axes.set(`${l.id}:${key === "y" && sideways ? "x" : key}`, t);
     }
     const sheet = p.sheets.find((s) => s.id === data[0]?.source.sheetId);
     const xId = data[0]?.source.xColId;
     if (sheet && xId && data.every((x) => x.source.sheetId === sheet.id && x.source.xColId === xId)) {
       const i = sheet.columns.findIndex((c) => c.id === xId);
-      if (i >= 0) axes.set(`${l.id}:x`, axisTitleFor(sheet.columns[i], i));
+      if (i >= 0) axes.set(`${l.id}:${sideways ? "y" : "x"}`, axisTitleFor(sheet.columns[i], i));
     }
   }
   return { plots, axes };

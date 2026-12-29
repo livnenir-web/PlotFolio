@@ -55,6 +55,17 @@ export const PLOT_KINDS: PlotKind[] = [
     },
     hint: "Every value of each column as a point, with a line at the median.",
   },
+  {
+    id: "paired",
+    label: "Paired",
+    group: "Distributions and groups",
+    type: "box",
+    apply: (p) => {
+      if (p.box) Object.assign(p.box, { style: "points", joined: true, showMean: false });
+      p.marker.sizePt = Math.max(p.marker.sizePt, 5);
+    },
+    hint: "The same subjects measured twice or more (before / after): one column per measurement, one row per subject, each row joined by a line.",
+  },
   { id: "heatmap", label: "Heatmap", group: "Maps and 3D", type: "heatmap", hint: "A grid of values as colors." },
   { id: "contour", label: "Contour", group: "Maps and 3D", type: "contour", hint: "Lines and bands of equal value over a grid." },
   { id: "surface3d", label: "3D surface", group: "Maps and 3D", type: "surface3d", hint: "A grid of values as a surface you can turn." },

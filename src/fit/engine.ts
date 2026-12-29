@@ -672,3 +672,65 @@ export function curveXs(from: number, to: number, count = 300, log = false): num
   }
   return Array.from({ length: count }, (_, i) => from + ((to - from) * i) / (count - 1));
 }
+
+/**
+ * More x values where a curve bends too sharply for the even ones: straight pieces between the returned values stay
+ * within 0.3 % of the curve's height. `seeds` are places a narrow feature may hide between two values (the centers
+ * of peaks). A smooth curve comes back with the values it had.
+ */
+export function refineXs(xs: number[], f: (x: number) => number, seeds: number[] = [], log = false, max = 3000): number[] {
+  if (xs.length < 2) return xs;
+  const places = seeds.filter((v) => v > xs[0] && v < xs[xs.length - 1]).sort((a, b) => a - b);
+  const ys = xs.map(f);
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const v of [...ys, ...places.map(f)]) {
+    if (!Number.isFinite(v)) continue;
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  }
+  if (!(hi > lo)) return xs;
+  const tol = (hi - lo) * 0.003;
+  const at = (a: number, b: number, t: number) => (log ? a * Math.pow(b / a, t) : a + (b - a) * t);
+  const share = (a: number, b: number, v: number) => (log ? Math.log(v / a) / Math.log(b / a) : (v - a) / (b - a));
+  const out: number[] = [xs[0]];
+  const bends = (a: number, ya: number, b: number, yb: number, t: number) => Math.abs(f(at(a, b, t)) - (ya + (yb - ya) * t)) > tol;
+  const split = (a: number, ya: number, b: number, yb: number, depth: number) => {
+    if (depth > 0 && out.length < max && (bends(a, ya, b, yb, 0.5) || bends(a, ya, b, yb, 0.25) || bends(a, ya, b, yb, 0.75))) {
+      const m = at(a, b, 0.5);
+      const ym = f(m);
+      if (m > a && m < b && Number.isFinite(ym)) {
+        split(a, ya, m, ym, depth - 1);
+        split(m, ym, b, yb, depth - 1);
+        return;
+      }
+    }
+    out.push(b);
+  };
+  let k = 0;
+  for (let i = 1; i < xs.length; i++) {
+    let a = xs[i - 1];
+    let ya = ys[i - 1];
+    while (k < places.length && places[k] <= a) k++;
+    for (; k < places.length && places[k] < xs[i]; k++) {
+      const v = places[k];
+      const yv = f(v);
+      const line = ya + (ys[i] - ya) * share(a, xs[i], v);
+      if (v > a && Math.abs(yv - line) > tol) {
+        split(a, ya, v, yv, 12);
+        a = v;
+        ya = yv;
+      }
+    }
+    split(a, ya, xs[i], ys[i], 12);
+  }
+  return out;
+}
+
+/** The x values at which a fitted curve turns, read off at the data points: where its narrow peaks and dips are. */
+export function turningPoints(x: number[], fitted: number[]): number[] {
+  const p = x.map((v, i) => [v, fitted[i]]).filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b)).sort((a, b) => a[0] - b[0]);
+  const out: number[] = [];
+  for (let i = 1; i < p.length - 1 && out.length < 200; i++) if ((p[i][1] - p[i - 1][1]) * (p[i + 1][1] - p[i][1]) < 0) out.push(p[i][0]);
+  return out;
+}

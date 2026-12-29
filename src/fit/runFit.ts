@@ -3,7 +3,7 @@ import { newColumn, newPlot, uid, uniqueName } from "../model/defaults";
 import type { Column, FitLabelOptions, FitSpec, Layer, Plot, Project, Sheet } from "../model/types";
 import { DEFAULT_HISTOGRAM, getPlotData, histogramBins } from "../graph/data";
 import { BUILTIN_FUNCTIONS, compileCustom, extent, polynomialDef, type FitFunctionDef } from "./functions";
-import { curveXs, fitCurve, logOf, positivePoints, predictWithBand, weightablePoints, type FitResult } from "./engine";
+import { curveXs, fitCurve, refineXs, turningPoints, logOf, positivePoints, predictWithBand, weightablePoints, type FitResult } from "./engine";
 import { peakLabelText, syncFitLabel, syncPeakLabels } from "./label";
 import { parsePeaksId, peakAreas, peaksDef, peakTops } from "./peaks";
 import { layoutLayer, textItemBBox } from "../graph/layout";
@@ -158,7 +158,10 @@ export function fitCurvePoints(out: FitOutcome, rangeFrom: number | null, rangeT
   const ex = extent(x);
   const from = rangeFrom ?? ex.min;
   const to = rangeTo ?? ex.max;
-  const xs = curveXs(from, to, 300, logX);
+  const s = parsePeaksId(def.id);
+  // the centers of peaks between two data points too: a narrow line keeps its height
+  const seeds = [...turningPoints(x, x.map((v) => def.fn(v, result.params))), ...(s ? Array.from({ length: s.n }, (_, i) => result.params[3 * i]) : [])];
+  const xs = refineXs(curveXs(from, to, 300, logX), (v) => def.fn(v, result.params), seeds, logX && from > 0);
   const log = result.scale === "log";
   // residual variance (unweighted) in the units the fit worked in, for the prediction band
   let ss = 0;

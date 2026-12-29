@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { endEdit, resumeHistory, useStore } from "./store";
 import { newColumn, newSheet } from "./defaults";
 import type { Column, Designation } from "./types";
-import { commonWords, defaultYColumns, groupColumns, looksLikeErrorColumn, sharedAxisTitle, textAxisTicks, xErrorColumnOf, yErrorColumnOf } from "./plotSetup";
+import { commonWords, defaultYColumns, groupColumns, looksLikeErrorColumn, sharedAxisTitle, subjectColumn, textAxisTicks, xErrorColumnOf, yErrorColumnOf } from "./plotSetup";
 import { legendSpotAtCreation } from "../graph/legendPlace";
 import { averageNames } from "../analysis/results";
 
@@ -141,5 +141,22 @@ describe("the first plot of a layer", () => {
     expect(l.plots[0].line.style).toBe("solid");
     expect(l.plots[8].line.style).toBe("dash");
     expect(l.axes.y.title).toBe("AU");
+  });
+});
+
+describe("columns that look paired", () => {
+  const sheetOf = (...cols: [string, (string | number | null)[]][]) => ({ id: "s", name: "s", columns: cols.map(([n, v]) => ({ ...col(n, "Y", v), id: n })) }) as unknown as Parameters<typeof subjectColumn>[0];
+  it("needs full rows and a column that names each of them once", () => {
+    const names: [string, (string | number | null)[]] = ["Subject", ["S1", "S2", "S3", "S4"]];
+    expect(subjectColumn(sheetOf(names, ["Before", [1, 2, 3, 4]], ["After", [2, 3, 4, 5]]), ["Before", "After"])?.longName).toBe("Subject");
+    expect(subjectColumn(sheetOf(names, ["Before", [1, 2, 3, null]], ["After", [2, 3, 4, null]]), ["Before", "After"])?.longName).toBe("Subject");
+    // one value alone in its row, repeated names, no names at all
+    expect(subjectColumn(sheetOf(names, ["Before", [1, 2, 3, null]], ["After", [2, 3, 4, 5]]), ["Before", "After"])).toBeNull();
+    expect(subjectColumn(sheetOf(["Group", ["a", "a", "b", "b"]], ["Before", [1, 2, 3, 4]], ["After", [2, 3, 4, 5]]), ["Before", "After"])).toBeNull();
+    expect(subjectColumn(sheetOf(["Before", [1, 2, 3, 4]], ["After", [2, 3, 4, 5]]), ["Before", "After"])).toBeNull();
+  });
+  it("takes running numbers only from a column called like one", () => {
+    expect(subjectColumn(sheetOf(["Mouse", [1, 2, 3]], ["A", [1, 2, 3]], ["B", [2, 3, 4]]), ["A", "B"])?.longName).toBe("Mouse");
+    expect(subjectColumn(sheetOf(["Dose", [1, 2, 3]], ["A", [1, 2, 3]], ["B", [2, 3, 4]]), ["A", "B"])).toBeNull();
   });
 });

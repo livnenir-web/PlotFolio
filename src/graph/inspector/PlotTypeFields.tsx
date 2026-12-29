@@ -126,7 +126,7 @@ export function ContourFields({ plot, upd }: { plot: Plot; upd: Upd }) {
   );
 }
 
-export function BarFields({ plot, upd, updAllBars, sheet }: { plot: Plot; upd: Upd; updAllBars: (fn: (o: NonNullable<Plot["bar"]>) => void) => void; sheet?: Sheet }) {
+export function BarFields({ plot, upd, updAllBars, setHorizontal, sheet }: { plot: Plot; upd: Upd; updAllBars: (fn: (o: NonNullable<Plot["bar"]>) => void) => void; setHorizontal: (on: boolean) => void; sheet?: Sheet }) {
   const b = plot.bar ?? defaultBar();
   const u = (fn: (o: NonNullable<Plot["bar"]>) => void) =>
     upd((p) => {
@@ -144,8 +144,8 @@ export function BarFields({ plot, upd, updAllBars, sheet }: { plot: Plot; upd: U
       <Row label="Arrange" title="Shared by every bar plot of the layer">
         <Segmented value={b.stacked ? "stacked" : "grouped"} options={[{ value: "grouped", label: "Grouped" }, { value: "stacked", label: "Stacked" }]} onChange={(v) => updAllBars((o) => void (o.stacked = v === "stacked"))} />
       </Row>
-      <Row label="Direction" title="Shared by every bar plot of the layer">
-        <Segmented value={b.horizontal ? "h" : "v"} options={[{ value: "v", label: "Vertical" }, { value: "h", label: "Horizontal" }]} onChange={(v) => updAllBars((o) => void (o.horizontal = v === "h"))} />
+      <Row label="Direction" title="Shared by every bar plot of the layer; the titles of the two axes change places with it">
+        <Segmented value={b.horizontal ? "h" : "v"} options={[{ value: "v", label: "Vertical" }, { value: "h", label: "Horizontal" }]} onChange={(v) => setHorizontal(v === "h")} />
       </Row>
       <Row label="Bar colors" title="One color for the plot, a palette color per category, or colors from a column (set under Color by column)">
         <SelectField<"plot" | "category" | "column">
@@ -199,7 +199,7 @@ export function BarFields({ plot, upd, updAllBars, sheet }: { plot: Plot; upd: U
   );
 }
 
-export function BoxFields({ plot, upd }: { plot: Plot; upd: Upd }) {
+export function BoxFields({ plot, upd, updAllBoxes }: { plot: Plot; upd: Upd; updAllBoxes: (fn: (o: NonNullable<Plot["box"]>) => void) => void }) {
   const b = plot.box ?? defaultBox();
   const u = (fn: (o: NonNullable<Plot["box"]>) => void) =>
     upd((p) => {
@@ -241,6 +241,12 @@ export function BoxFields({ plot, upd }: { plot: Plot; upd: Upd }) {
         {style === "box" && <CheckField label="Outliers" checked={b.showOutliers} onChange={(v) => u((o) => void (o.showOutliers = v))} />}
         {style !== "points" && <CheckField label="Data points" checked={b.showData} onChange={(v) => u((o) => void (o.showData = v))} />}
       </Row>
+      {style === "points" && (
+        <Row label="Join rows" title="For the same subjects measured more than once: a line joins the values of each sheet row from group to group. Applies to every group of the panel.">
+          <CheckField label="" checked={!!b.joined} onChange={(v) => updAllBoxes((o) => void (v ? Object.assign(o, { joined: true, style: "points" }) : delete o.joined))} />
+          {b.joined && <ColorField value={b.joinColor ?? "#8c8c8c"} onChange={(v) => updAllBoxes((o) => void (o.joinColor = v))} />}
+        </Row>
+      )}
       {style !== "points" && (
         <Row label="Fill" title={`Fill the ${style === "violin" ? "violin" : "box"} with a light tint of the plot color; unticked it is white`}>
           <CheckField label="Tinted" checked={plot.marker.filled} onChange={(v) => upd((p) => void (p.marker.filled = v))} />

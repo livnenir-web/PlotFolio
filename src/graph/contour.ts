@@ -157,3 +157,120 @@ export function autoLevels(min: number, max: number, count: number): number[] {
   if (!(max > min)) return [min];
   return Array.from({ length: n }, (_, i) => min + ((max - min) * (i + 1)) / (n + 1));
 }
+
+interface Grid {
+  x: number[];
+  y: number[];
+  z: number[][];
+  zMin: number;
+  zMax: number;
+}
+const paddedCache = new WeakMap<object, Map<string, Grid | null>>();
+
+/**
+ * The grid continued by half a cell on every side with its outermost values: heatmap cells and automatic axis ranges
+ * reach that far, the values themselves end half a cell earlier. A side whose new edge cannot be shown (zero on a
+ * log axis) stays as it is. null when the coordinates do not run in one direction.
+ */
+export function paddedMatrix<T extends Grid>(m: T, showsX: (v: number) => boolean, showsY: (v: number) => boolean): T | null {
+  const ends = (v: number[]) => {
+    const n = v.length;
+    const h0 = n > 1 ? (v[1] - v[0]) / 2 : 0.5;
+    const h1 = n > 1 ? (v[n - 1] - v[n - 2]) / 2 : 0.5;
+    return [v[0] - h0, v[n - 1] + h1];
+  };
+  const oneWay = (v: number[]) => v.length > 0 && v.every((a, i) => Number.isFinite(a) && (i === 0 || (v[1] > v[0] ? a > v[i - 1] : a < v[i - 1])));
+  if (!oneWay(m.x) || !oneWay(m.y)) return null;
+  const [x0, x1] = ends(m.x);
+  const [y0, y1] = ends(m.y);
+  const pads = [showsX(x0), showsX(x1), showsY(y0), showsY(y1)];
+  let byPads = paddedCache.get(m);
+  if (!byPads) paddedCache.set(m, (byPads = new Map()));
+  const key = pads.map(Number).join("");
+  const hit = byPads.get(key);
+  if (hit) return hit as T;
+  const wide = <V,>(v: V[], a: V, b: V, left: boolean, right: boolean): V[] => [...(left ? [a] : []), ...v, ...(right ? [b] : [])];
+  const rows = m.z.map((r) => wide(r, r[0], r[r.length - 1], pads[0], pads[1]));
+  const out: T = { ...m, x: wide(m.x, x0, x1, pads[0], pads[1]), y: wide(m.y, y0, y1, pads[2], pads[3]), z: wide(rows, rows[0], rows[rows.length - 1], pads[2], pads[3]) };
+  byPads.set(key, out);
+  return out;
+}
+
+/**
+ * The areas where the grid is at or above `level`, as closed loops (holes included: fill with the even-odd rule).
+ * Their edges are the isolines of that level, plus the border of the grid and of missing values.
+ */
+export function levelAreas(x: number[], y: number[], z: number[][], level: number): Polyline[] {
+  const ny = y.length;
+  const nx = x.length;
+  const whole = (r: number, c: number) => r >= 0 && c >= 0 && r < ny - 1 && c < nx - 1 && Number.isFinite(z[r][c]) && Number.isFinite(z[r][c + 1]) && Number.isFinite(z[r + 1][c]) && Number.isFinite(z[r + 1][c + 1]);
+  const from = new Map<string, [number, number][]>();
+  const starts: [number, number][] = [];
+  const add = (p: [number, number], q: [number, number]) => {
+    const k = key(p[0], p[1]);
+    if (k === key(q[0], q[1])) return;
+    const list = from.get(k);
+    if (list) list.push(q);
+    else from.set(k, [q]);
+    starts.push(p);
+  };
+  for (let r = 0; r < ny - 1; r++) {
+    for (let c = 0; c < nx - 1; c++) {
+      if (!whole(r, c)) continue;
+      // once around the cell; a side shared with another cell is no edge of the area
+      const corners: [number, number, number][] = [
+        [x[c], y[r], z[r][c]],
+        [x[c + 1], y[r], z[r][c + 1]],
+        [x[c + 1], y[r + 1], z[r + 1][c + 1]],
+        [x[c], y[r + 1], z[r + 1][c]],
+      ];
+      const open = [!whole(r - 1, c), !whole(r, c + 1), !whole(r + 1, c), !whole(r, c - 1)];
+      const crossings: { p: [number, number]; leaves: boolean }[] = [];
+      for (let s = 0; s < 4; s++) {
+        const a = corners[s];
+        const b = corners[(s + 1) % 4];
+        const inA = a[2] >= level;
+        const inB = b[2] >= level;
+        if (inA && inB) {
+          if (open[s]) add([a[0], a[1]], [b[0], b[1]]);
+          continue;
+        }
+        if (!inA && !inB) continue;
+        // from the lower to the higher index, so both cells of a side find exactly the same point
+        const [lo, hi] = s < 2 ? [a, b] : [b, a];
+        const p: [number, number] = s % 2 === 0 ? [interp(lo[0], hi[0], lo[2], hi[2], level), a[1]] : [a[0], interp(lo[1], hi[1], lo[2], hi[2], level)];
+        crossings.push({ p, leaves: inA });
+        if (open[s]) {
+          if (inA) add([a[0], a[1]], p);
+          else add(p, [b[0], b[1]]);
+        }
+      }
+      const n = crossings.length;
+      if (!n) continue;
+      // two corners apart: joined through the middle or not, as the isolines decide it
+      const joined = n === 4 && (corners[0][2] + corners[1][2] + corners[2][2] + corners[3][2]) / 4 >= level;
+      crossings.forEach((e, i) => {
+        if (e.leaves) add(e.p, crossings[(i + (joined ? 1 : n - 1)) % n].p);
+      });
+    }
+  }
+  const loops: Polyline[] = [];
+  for (const s of starts) {
+    const loop: Polyline = [];
+    let p = s;
+    for (;;) {
+      const next = from.get(key(p[0], p[1]))?.pop();
+      if (!next) break;
+      loop.push(p);
+      p = next;
+    }
+    // points in the middle of a straight run along the border say nothing
+    const slim = loop.filter((q, i) => {
+      const a = loop[(i + loop.length - 1) % loop.length];
+      const b = loop[(i + 1) % loop.length];
+      return !((a[0] === q[0] && q[0] === b[0]) || (a[1] === q[1] && q[1] === b[1]));
+    });
+    if (slim.length > 2) loops.push(slim);
+  }
+  return loops;
+}

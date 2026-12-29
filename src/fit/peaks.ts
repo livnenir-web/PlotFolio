@@ -131,6 +131,63 @@ function smoothed(y: number[]): number[] {
 
 const baseStart = (d: Prepared, b: PeakBaseline): number[] => (b === "none" ? [] : [quantile(d.y, d.sign > 0 ? 0.1 : 0.9), ...(b === "line" ? [0] : [])]);
 
+/**
+ * The line most of the data stands on (sign +1: peaks rise above it, −1: dips hang below it): least squares in which
+ * points on the side of the peaks hardly count, repeated until it settles. Works in units of its own, so the size of
+ * x and y does not matter.
+ */
+function floorLine(d: Prepared, sign: 1 | -1): number[] {
+  const mid = (d.x[0] + d.x[d.x.length - 1]) / 2;
+  const u = d.x.map((v) => (v - mid) / d.span);
+  let a = quantile(d.y, 0.5);
+  let b = 0;
+  for (let pass = 0; pass < 25; pass++) {
+    let sw = 0;
+    let su = 0;
+    let sy = 0;
+    let suu = 0;
+    let suy = 0;
+    for (let i = 0; i < u.length; i++) {
+      const w = sign * (d.y[i] - a - b * u[i]) > 0 ? 0.05 : 1;
+      sw += w;
+      su += w * u[i];
+      sy += w * d.y[i];
+      suu += w * u[i] * u[i];
+      suy += w * u[i] * d.y[i];
+    }
+    const det = sw * suu - su * su;
+    if (!(det > 0)) break;
+    b = (sw * suy - su * sy) / det;
+    a = (sy - b * su) / sw;
+  }
+  return [a - (b * mid) / d.span, b / d.span];
+}
+
+interface Start {
+  d: Prepared;
+  base: number[];
+}
+
+/**
+ * Where the search for peaks can begin. On a straight baseline a tilt hides which way the peaks point, so besides
+ * the level start both directions are tried, each from the line the data then stands on.
+ */
+function* startsOf(d: Prepared, b: PeakBaseline): Generator<Start> {
+  yield { d, base: baseStart(d, b) };
+  if (b !== "line") return;
+  for (const sign of [d.sign, -d.sign as 1 | -1]) yield { d: { ...d, sign }, base: floorLine(d, sign) };
+}
+
+/** How much better a fit is (natural-log units of the likelihood, doubled) before another start or peak is preferred. */
+const CLEARLY = 10;
+const misfit = (d: Prepared, ss: number) => {
+  const m = d.x.length;
+  const floor = m * (1e-4 * (quantile(d.y, 1) - quantile(d.y, 0))) ** 2;
+  return m * Math.log(Math.max(ss, floor, 1e-300) / m);
+};
+/** Nothing but noise is left over: no other start can do better. */
+const onlyNoiseLeft = (d: Prepared, ss: number) => Math.sqrt(ss / d.x.length) <= 1.25 * d.noise;
+
 /** Width at half height of the bump of `r` around index `i`. */
 function widthAt(d: Prepared, r: number[], i: number): number {
   const half = (d.sign * r[i]) / 2;
@@ -200,10 +257,22 @@ const byCenter = (p: number[], n: number): number[] => {
 
 /** Start values for `s.n` peaks: found one after another, each time where the fit so far leaves most over. */
 export function guessPeaks(x: number[], y: number[], s: PeaksSetup): number[] {
-  const d = prepare(x, y);
-  let p = baseStart(d, s.baseline);
+  let best: { p: number[]; score: number } | null = null;
+  for (const start of startsOf(prepare(x, y), s.baseline)) {
+    const r = climb(start, s);
+    const score = misfit(start.d, r.ss);
+    if (!best || score < best.score - CLEARLY) best = { p: r.p, score };
+    if (onlyNoiseLeft(start.d, r.ss)) break;
+  }
+  return byCenter(best!.p, s.n);
+}
+
+function climb({ d, base }: Start, s: PeaksSetup): { p: number[]; ss: number } {
+  let p = base;
+  let ss = Infinity;
   for (let n = 1; n <= s.n; n++) {
     const next = addPeak(d, { ...s, n }, p);
+    ss = next ? next.ss : Infinity;
     if (next) p = next.params;
     else {
       // no sensible place for another one: spread the missing peaks over the range, for the user to move
@@ -212,35 +281,56 @@ export function guessPeaks(x: number[], y: number[], s: PeaksSetup): number[] {
       p = [...p.slice(0, 3 * (n - 1)), c, size, d.span / 10, ...p.slice(3 * (n - 1))];
     }
   }
-  return byCenter(p, s.n);
+  return { p, ss };
 }
 
 /** How many peaks the data shows (1 … 6): another one is added only while it clearly improves the fit. */
 export function countPeaks(x: number[], y: number[], shape: PeakShape, baseline: PeakBaseline): number {
-  const d = prepare(x, y);
+  let best: { n: number; bic: number } | null = null;
+  for (const start of startsOf(prepare(x, y), baseline)) {
+    const r = countFrom(start, shape, baseline);
+    if (!best || r.bic < best.bic - CLEARLY) best = r;
+    if (onlyNoiseLeft(start.d, r.ss)) break;
+  }
+  return Math.max(1, best!.n);
+}
+
+function countFrom({ d, base }: Start, shape: PeakShape, baseline: PeakBaseline): { n: number; bic: number; ss: number } {
   const m = d.x.length;
-  const floor = m * (1e-4 * (quantile(d.y, 1) - quantile(d.y, 0))) ** 2;
-  let p = baseStart(d, baseline);
+  let p = base;
   let bic = Infinity;
+  let ss = Infinity;
   let n = 0;
   while (n < 6 && 3 * (n + 1) + 2 < m) {
     const next = addPeak(d, { shape, baseline, n: n + 1 }, p);
     if (!next) break;
-    const score = m * Math.log(Math.max(next.ss, floor, 1e-300) / m) + 3 * (n + 1) * Math.log(m);
+    const score = misfit(d, next.ss) + 3 * (n + 1) * Math.log(m);
     const heights = Array.from({ length: n + 1 }, (_, i) => Math.abs(next.params[3 * i + 1]));
-    if (n > 0 && (bic - score < 10 || Math.min(...heights) < Math.max(3 * d.noise, 0.02 * Math.max(...heights)))) break;
+    if (n > 0 && (bic - score < CLEARLY || Math.min(...heights) < Math.max(3 * d.noise, 0.02 * Math.max(...heights)))) break;
     bic = score;
+    ss = next.ss;
     p = next.params;
     n++;
   }
-  return Math.max(1, n);
+  return { n, bic, ss };
 }
 
 /** Start values for peaks at places the user clicked. */
 export function guessAt(x: number[], y: number[], s: PeaksSetup, centers: number[]): number[] {
-  const d = prepare(x, y);
-  const base = baseStart(d, s.baseline);
-  const above = smoothed(d.y).map((v) => v - (base[0] ?? 0));
+  let d = prepare(x, y);
+  let base = baseStart(d, s.baseline);
+  if (s.baseline === "line") {
+    // of the two lines the data can stand on, the one it keeps closer to
+    const off = (sign: 1 | -1) => {
+      const line = floorLine(d, sign);
+      return { sign, line, by: quantile(d.y.map((v, i) => Math.abs(v - line[0] - line[1] * d.x[i])), 0.5) };
+    };
+    const [up, down] = [off(1), off(-1)];
+    const near = up.by <= down.by ? up : down;
+    d = { ...d, sign: near.sign };
+    base = near.line;
+  }
+  const above = smoothed(d.y).map((v, i) => v - (base[0] ?? 0) - (base[1] ?? 0) * d.x[i]);
   const cs = [...centers].sort((a, b) => a - b);
   const out: number[] = [];
   cs.forEach((c, k) => {
@@ -269,7 +359,7 @@ export function peakAreas(functionId: string, params: number[], cov: number[][] 
     const w = params[3 * i + 2];
     const a = 3 * i + 1;
     const b = a + 1;
-    const v = cov?.[a] ? w * w * cov[a][a] + h * h * cov[b][b] + 2 * h * w * cov[a][b] : NaN;
+    const v = cov?.[a] && cov[b] ? w * w * cov[a][a] + h * h * cov[b][b] + 2 * h * w * cov[a][b] : NaN;
     return { value: k * h * w, error: k * Math.sqrt(Math.max(0, v)) };
   });
 }
