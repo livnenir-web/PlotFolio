@@ -12,11 +12,13 @@ export function ImportDialog({ source }: { source: ImportSource }) {
   const [wsName, setWsName] = useState(source.workbook?.sheetNames[0] ?? "");
   const [opts, setOpts] = useState<TextImportOptions>(() => (source.text ? guessOptions(source.text) : defaultTextImportOptions));
 
-  const rows = useMemo(() => {
-    if (source.text) return parseDelimited(source.text, opts.delimiter).rows;
-    if (source.workbook) return source.workbook.table(wsName);
-    return [];
+  const parsed = useMemo(() => {
+    if (source.text) return parseDelimited(source.text, opts.delimiter);
+    if (source.workbook) return { rows: source.workbook.table(wsName), joined: undefined };
+    return { rows: [] as string[][], joined: undefined };
   }, [source, opts.delimiter, wsName]);
+  const rows = parsed.rows;
+  const joined = parsed.joined ?? [];
 
   useEffect(() => {
     if (!source.workbook) return;
@@ -97,7 +99,14 @@ export function ImportDialog({ source }: { source: ImportSource }) {
         </div>
       </div>
       <div className="note" style={{ marginTop: 8 }} title="The first column becomes X, the rest Y; change that later from the menu of a column header.">
-        {rows.length} rows × {nCols} columns
+        {rows.length} {rows.length === 1 ? "row" : "rows"} × {nCols} {nCols === 1 ? "column" : "columns"}
+        {opts.firstDataRow > rows.length && rows.length > 0 && <span> · No data rows: only column names</span>}
+        {joined.length > 0 && (
+          <span title={`The last column holds text, and ${joined.length === 1 ? "this row has" : "these rows have"} more fields than the table: the delimiter stood inside the text. The extra fields were joined back into the last column. Row ${joined.map((r) => r + 1).join(", ")}.`}>
+            {" "}
+            · {joined.length === 1 ? "1 row" : `${joined.length} rows`} with the delimiter inside the last column, kept whole
+          </span>
+        )}
         {leftOut > 0 && (
           <span title="The gray rows of the preview, above the first data row, are not imported. Set First data row lower to keep them.">
             {" "}

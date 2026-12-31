@@ -28,6 +28,8 @@ export interface ParsedTable {
   delimiter: string;
   /** rows (0-based) that a blank line stood above; the blank lines themselves are not in `rows` */
   breaks: number[];
+  /** rows (0-based) whose extra fields were joined back into the last column (a delimiter inside a comment) */
+  joined?: number[];
 }
 
 /**
@@ -87,9 +89,43 @@ export function parseDelimited(text: string, delimiter: TextImportOptions["delim
     blank = false;
     rows.push(r.map((c) => (c ?? "").toString()));
   }
+  const joined = joinOverflow(rows, used === " " ? " " : used);
   const names = headerInComment(leadingComments(whole), rows[0], (line) => (used === " " ? line.split(/\s+/) : (Papa.parse<string[]>(line, { delimiter: used }).data[0] ?? [])));
-  if (names) return { rows: [names, ...rows], delimiter: used, breaks: breaks.map((b) => b + 1) };
-  return { rows, delimiter: used, breaks };
+  if (names) return { rows: [names, ...rows], delimiter: used, breaks: breaks.map((b) => b + 1), ...(joined.length ? { joined: joined.map((r) => r + 1) } : {}) };
+  return { rows, delimiter: used, breaks, ...(joined.length ? { joined } : {}) };
+}
+
+/**
+ * A free-text last column ("refill; valve 2" in a semicolon file) whose text holds the delimiter splits a few rows
+ * into more fields than the table has. When the table's usual width is clear, its last column holds text, and only a
+ * few rows run past it, those rows get their extra fields joined back into the last column (in place). Returns the
+ * rows (0-based) that were joined.
+ */
+function joinOverflow(rows: string[][], delimiter: string): number[] {
+  if (rows.length < 5) return [];
+  const width = (r: string[]) => {
+    let n = r.length;
+    while (n > 0 && r[n - 1].trim() === "") n--;
+    return n;
+  };
+  // the table's width: how many fields most rows have, as written (an empty last field still counts)
+  const counts = new Map<number, number>();
+  for (const r of rows) counts.set(r.length, (counts.get(r.length) ?? 0) + 1);
+  let w = 0;
+  for (const [k, n] of counts) if (n > (counts.get(w) ?? 0)) w = k;
+  if (w < 2 || (counts.get(w) ?? 0) < rows.length * 0.6) return [];
+  const longer = rows.map((r, i) => (width(r) > w ? i : -1)).filter((i) => i >= 0);
+  if (!longer.length || longer.length > Math.max(1, rows.length * 0.1)) return [];
+  // a longer row of names is a column of its own, not text that was split
+  if (longer.some((i) => !mostlyNumeric(rows[i]))) return [];
+  // the last column must be text where it is filled (a column of numbers is not a comment)
+  const last = rows.filter((r) => r.length === w).map((r) => r[w - 1].trim()).filter((c) => c !== "");
+  if (!last.length || last.filter((c) => !numericText(c)).length < last.length * 0.8) return [];
+  for (const i of longer) {
+    const r = rows[i];
+    rows[i] = [...r.slice(0, w - 1), r.slice(w - 1, width(r)).join(delimiter)];
+  }
+  return longer;
 }
 
 const MISSING = new Set(["NaN", "nan", "NA", "--"]);
@@ -98,7 +134,10 @@ function numericText(s: string): boolean {
   const t = s.trim();
   if (t === "") return false;
   if (MISSING.has(t)) return true;
-  return typeof toCell(t, false) === "number" || typeof toCell(t, true) === "number";
+  // a percentage (87.5%) is a number too: it is read as one when the whole column is written so
+  const p = PERCENT_CELL.exec(t);
+  const u = p ? p[1] : t;
+  return typeof toCell(u, false) === "number" || typeof toCell(u, true) === "number";
 }
 function numericCount(row: string[]): number {
   return row.filter(numericText).length;
@@ -164,6 +203,15 @@ const isText = (c: string | undefined): boolean => !!c && c.trim() !== "" && !nu
 const filled = (r: string[] | undefined) => (r ? r.filter((c) => c.trim() !== "").length : 0);
 const hasUnits = (r: string[]) => r.some((c) => splitNameUnits(c.trim()) !== null);
 
+/** Common unit words written out, and short unit symbols (anything with a digit, symbol or at most 3 letters). */
+const UNIT_WORDS = /^(?:counts?|cps|cpm|rpm|ppm|ppb|percent|seconds?|minutes?|hours?|days?|weeks?|volts?|amps?|degrees?|celsius|kelvin|lux|ratio|fold|none|a\.?u\.?|arb\.?\s?units?|rfu|rlu|abs|od\d*|grams?|lit(?:er|re)s?|met(?:er|re)s?|mol|molar|cells|events|units?)$/i;
+const looksLikeUnit = (c: string): boolean => {
+  const t = c.trim().replace(/^[([]|[)\]]$/g, "");
+  return t === "" || t.length <= 3 || /[^\p{L}\s]/u.test(t) || UNIT_WORDS.test(t);
+};
+/** Every filled cell of the row could be a unit (s, mV, °C, µm, %, counts): a row of words such as "Signal" is not. */
+const looksLikeUnits = (r: string[]): boolean => r.every(looksLikeUnit);
+
 /**
  * The first row of the table when lines like "Operator,Lab A" or "Temperature,37" stand above it: the row of names
  * (text only, numbers below it) that comes after a blank line, has more cells than those lines, or carries units in
@@ -204,6 +252,8 @@ export function guessLayout(rows: string[][], breaks: number[] = []): TableLayou
 function tableLayout(rows: string[][], breaks: number[] = []): TableLayout {
   const none: TableLayout = { headerRow: 0, unitsRow: 0, firstDataRow: 1 };
   if (rows.length > 2 && namesAreNumbers(rows)) return { headerRow: 1, unitsRow: 0, firstDataRow: 2 };
+  // a file of names only ("x,y,z" and no data): the names are a header, not a row of text
+  if (rows.length === 1 && filled(rows[0]) > 0 && rows[0].every((c) => c.trim() === "" || isName(c))) return { headerRow: 1, unitsRow: 0, firstDataRow: 2 };
   if (rows.length < 2 || mostlyNumeric(rows[0])) return none;
   const scan = Math.min(rows.length, 20);
   let data = -1;
@@ -227,7 +277,8 @@ function tableLayout(rows: string[][], breaks: number[] = []): TableLayout {
   if (tableRow(a)) {
     // names that carry their units ("Time (s)") need no units row: what stands above them is something else
     // (and a blank line between the two rows separates notes from names)
-    const named = breaks.includes(a) || (!oneColumn && hasUnits(rows[a]) && b >= 0 && !hasUnits(rows[b]) && filled(rows[b]) < filled(rows[a]));
+    // and a row of words that are no units ("Time,Signal" under "Sample,GFP-1") is the names, with notes above it
+    const named = breaks.includes(a) || (!oneColumn && hasUnits(rows[a]) && b >= 0 && !hasUnits(rows[b]) && filled(rows[b]) < filled(rows[a])) || (!oneColumn && !looksLikeUnits(rows[a]) && b >= 0 && filled(rows[b]) <= 2 && filled(rows[b]) <= filled(rows[a]) && !rows.slice(0, b).some((r) => filled(r) > 2));
     return tableRow(b) && !named ? { headerRow: b + 1, unitsRow: a + 1, firstDataRow: data + 1 } : { headerRow: a + 1, unitsRow: 0, firstDataRow: data + 1 };
   }
   if (tableRow(b)) return { headerRow: b + 1, unitsRow: a + 1, firstDataRow: data + 1 };
@@ -310,6 +361,48 @@ export function toCell(raw: string, decimalComma: boolean): CellValue {
  * count as missing only in a column whose other cells are all numbers; a column of text keeps them.
  */
 const SOFT_MISSING = new Set(["n/a", "#n/a", "-", "null"]);
+/** A word for "no value" that counts as missing in a column of numbers (n/a, #N/A, -, null). */
+export const isSoftMissing = (s: string): boolean => SOFT_MISSING.has(s.trim().toLowerCase());
+
+/** A number written with a percent sign: "87.5%", "42 %", "-3,5%". */
+const PERCENT_CELL = /^([+-]?[\d.,]+(?:[eE][+-]?\d+)?)\s?%$/;
+/**
+ * The values of a column whose filled cells are all numbers with a percent sign, as numbers (87.5% → 87.5), or null
+ * when the column is anything else. Missing-value words may stand between them.
+ */
+export function percentValues(cells: string[], decimalComma: boolean): CellValue[] | null {
+  let n = 0;
+  const out: CellValue[] = [];
+  for (const raw of cells) {
+    const t = raw.trim();
+    if (t === "" || MISSING.has(t) || isSoftMissing(t)) {
+      out.push(null);
+      continue;
+    }
+    const m = PERCENT_CELL.exec(t);
+    const v = m ? toCell(m[1], decimalComma) : null;
+    if (typeof v !== "number") return null;
+    out.push(v);
+    n++;
+  }
+  return n ? out : null;
+}
+
+/** "1E2", "2E5": written like a number in E notation, but in a column of names more likely a plate or clone ID. */
+const ID_LIKE = /^\d+[eE]\d+$/;
+/**
+ * A column where such cells stand among text (1E2, 1F2, A1) or alone, with no ordinary number: the cells stay as
+ * they were written, so IDs are not turned into 100 or 200000.
+ */
+function keepIdsAsText(cells: string[], values: CellValue[]): CellValue[] {
+  let ids = 0;
+  for (let i = 0; i < cells.length; i++) {
+    const t = cells[i].trim();
+    if (ID_LIKE.test(t)) ids++;
+    else if (typeof values[i] === "number") return values; // an ordinary number: the column holds numbers
+  }
+  return ids ? values.map((v, i) => (ID_LIKE.test(cells[i].trim()) ? cells[i].trim() : v)) : values;
+}
 function softMissingToEmpty(values: CellValue[]): CellValue[] {
   let numbers = 0;
   let soft = 0;
@@ -358,9 +451,12 @@ export function tableToSheet(rows: string[][], opts: TextImportOptions, name: st
       longName = split.name;
       unit = split.units;
     }
+    const cells = data.map((r) => r[c] ?? "");
+    const pct = percentValues(cells, opts.decimalComma);
+    if (pct && !unit) unit = "%";
     col.longName = longName;
     col.units = unit;
-    col.values = softMissingToEmpty(data.map((r) => toCell(r[c] ?? "", opts.decimalComma)));
+    col.values = pct ?? keepIdsAsText(cells, softMissingToEmpty(cells.map((x) => toCell(x, opts.decimalComma))));
     columns.push(col);
   }
   return { id: uid(), name, columns };

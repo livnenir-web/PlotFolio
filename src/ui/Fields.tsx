@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { create } from "zustand";
-import { beginEdit, endEdit } from "../model/store";
+import { beginEdit, endEdit, hasOpenEdit, redo, undo } from "../model/store";
+import { comboOf, REDO_COMBOS } from "../app/shortcuts";
 import { applyMarkupShortcut } from "./markupKeys";
 import { Icon } from "./Icon";
 import { Info } from "./Tooltip";
@@ -218,6 +219,23 @@ interface FieldEdit<T> {
 }
 
 /**
+ * ⌘Z / redo in an inspector field that holds no typing of its own (what it shows is already an undo step, e.g. after
+ * Tab moved the focus into it): the app's undo, not the browser's text undo, which would put old text back into the
+ * fields and record it as new edits. Returns true when handled. Fields in dialogs keep the browser's text undo.
+ */
+function appUndoKey(e: React.KeyboardEvent<HTMLElement>): boolean {
+  const combo = comboOf(e.nativeEvent);
+  const isUndo = combo === "Mod+Z";
+  if (!isUndo && !(combo && REDO_COMBOS.includes(combo))) return false;
+  if (!e.currentTarget.closest(".inspector") || hasOpenEdit()) return false;
+  e.preventDefault();
+  e.currentTarget.blur();
+  if (isUndo) undo();
+  else redo();
+  return true;
+}
+
+/**
  * Text input that applies every keystroke and keeps local state while typing; the whole edit is one undo step.
  * While the field has the focus it keeps the text as typed, even when the stored value is a parsed form of it (a list
  * of numbers, say), so typing is never rewritten under the cursor; on blur, Enter or Escape it shows what is stored.
@@ -296,6 +314,7 @@ export function TextField({
         onChange={(e) => live(e.target.value)}
         onBlur={commit}
         onKeyDown={(e) => {
+          if (appUndoKey(e)) return e.stopPropagation();
           if (applyMarkupShortcut(e, live)) return;
           if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();
@@ -317,6 +336,7 @@ export function TextField({
       onChange={(e) => live(e.target.value)}
       onBlur={commit}
       onKeyDown={(e) => {
+        if (appUndoKey(e)) return e.stopPropagation();
         if (applyMarkupShortcut(e, live)) return;
         if (e.key === "Enter") {
           commit();
@@ -447,6 +467,7 @@ export function NumberField(props: NumberFieldProps) {
       onChange={(e) => live(e.target.value, !!e.target.validity?.badInput)}
       onBlur={commit}
       onKeyDown={(e) => {
+        if (appUndoKey(e)) return e.stopPropagation();
         if (e.key === "Enter") {
           commit();
           (e.target as HTMLInputElement).blur();

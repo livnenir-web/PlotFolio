@@ -2,7 +2,7 @@
 // shortcuts.ts) and runs the command. Installed by the main window (every command) and by pop-out windows (the
 // commands that make sense there).
 import { useStore, undo, redo } from "../model/store";
-import { handleMenu } from "./menu";
+import { handleMenu, undoGoesToApp } from "./menu";
 import { shell } from "../io/platform";
 import { IS_MAC } from "./menuModel";
 import { bindingOf, commandForCombo, comboOf, installShortcutSync, nativeHandles, REDO_COMBOS } from "./shortcuts";
@@ -27,8 +27,9 @@ export function installShortcutKeys(only?: Set<string>): () => void {
     const st = useStore.getState();
     // fixed keys that are not looked up
     if (combo === "Mod+Z" || REDO_COMBOS.includes(combo)) {
-      if (typing) return;
+      if (typing && !(target && undoGoesToApp(target))) return;
       e.preventDefault();
+      if (typing) target?.blur();
       combo === "Mod+Z" ? undo() : redo();
       return;
     }

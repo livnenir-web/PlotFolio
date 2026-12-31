@@ -1,4 +1,4 @@
-import { useStore, undo, redo } from "../model/store";
+import { hasOpenEdit, useStore, undo, redo } from "../model/store";
 import { defaultLayer } from "../model/figure";
 import { toggleAnimationFromUi, usePlayback } from "../graph/animationPlayback";
 import { putAwayStart, useDialogs } from "./dialogs";
@@ -62,6 +62,15 @@ export async function guardedOpen(path?: string): Promise<void> {
 /** A command of a sheet was chosen with no sheet in front (the Mac menu bar cannot dim it): say so instead of doing nothing. */
 function needsSheet(command: string): void {
   useDialogs.getState().showToast(`${command} works on a sheet: open the sheet with the data first.`);
+}
+
+/**
+ * Undo / redo pressed in a text field: an inspector field that holds no typing of its own (what it shows is already
+ * an undo step, e.g. after Tab moved the focus into it) leaves them to the app. The browser's text undo would put old
+ * text back into the fields and record it as new edits, losing Redo.
+ */
+export function undoGoesToApp(el: Element): boolean {
+  return !!el.closest(".inspector") && !hasOpenEdit();
 }
 
 function typingTarget(): boolean {
@@ -157,13 +166,19 @@ export function handleMenu(id: string): void {
       break;
     }
     case "undo":
-      if (typingTarget()) document.execCommand("undo");
-      else undo();
-      break;
-    case "redo":
-      if (typingTarget()) document.execCommand("redo");
+    case "redo": {
+      // an inspector field that holds no typing of its own (its value is already an undo step, e.g. after Tab) leaves
+      // undo to the app: the browser's text undo would put old text back and record it as new edits
+      const el = document.activeElement as HTMLElement | null;
+      if (typingTarget() && el && undoGoesToApp(el)) {
+        el.blur();
+        if (id === "undo") undo();
+        else redo();
+      } else if (typingTarget()) document.execCommand(id);
+      else if (id === "undo") undo();
       else redo();
       break;
+    }
     case "delete":
       deleteCommand();
       break;

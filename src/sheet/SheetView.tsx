@@ -5,7 +5,7 @@ import { oneUndoStep, useStore, type CellEdit } from "../model/store";
 import type { CellValue, Column, Designation, Sheet } from "../model/types";
 import { columnLetter } from "../model/defaults";
 import { sheetRowCount } from "../formula/engine";
-import { toCell, usesDecimalComma } from "../io/importText";
+import { isSoftMissing, toCell, usesDecimalComma } from "../io/importText";
 import { useGridTheme } from "./gridTheme";
 import { useContextMenu, type MenuItem } from "../ui/ContextMenu";
 import { Icon } from "../ui/Icon";
@@ -274,6 +274,11 @@ export function SheetView({ sheet }: { sheet: Sheet }) {
         } else edits.push({ col: it.col, row: it.row - HDR, value: toCell(it.text, comma) });
       }
       const cols = live()?.columns ?? [];
+      // n/a, #N/A, - and null typed or pasted into a column of numbers are missing values, as on import
+      const numeric = new Set<number>();
+      for (const e of edits) if (typeof e.value === "number") numeric.add(e.col);
+      cols.forEach((c, i) => c.values.some((v) => typeof v === "number") && numeric.add(i));
+      for (const e of edits) if (typeof e.value === "string" && isSoftMissing(e.value) && numeric.has(e.col)) e.value = null;
       for (const [c, patch] of patches) if (cols[c]) st.getState().updateColumn(sheet.id, cols[c].id, patch);
       if (edits.length) st.getState().setCells(sheet.id, edits);
     },

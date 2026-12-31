@@ -295,3 +295,42 @@ describe("column names that are numbers", () => {
     expect(guessLayout([["Smith", "1987", "1999"], ["Jones", "1990", "2004"], ["Lee", "1979", "2001"]])).toEqual(none);
   });
 });
+
+describe("import of lab-style files (2026-12-31)", () => {
+  it("reads percentages as numbers with % as the unit", () => {
+    const { sheet } = importText("Dose (uM),Viability,SD\n0,100%,3.1%\n1,87.5%,2.9%\n10,42 %,4.0%\n");
+    expect(sheet.columns[1].values).toEqual([100, 87.5, 42]);
+    expect(sheet.columns[1].units).toBe("%");
+    expect(sheet.columns[2].values).toEqual([3.1, 2.9, 4]);
+  });
+  it("keeps IDs that look like E notation as text", () => {
+    expect(importText("Plate,Well,OD\n1E2,A1,0.5\n1E3,A2,0.6\n1F2,A3,0.7\n").sheet.columns[0].values).toEqual(["1E2", "1E3", "1F2"]);
+    expect(importText("Clone,Signal\n2E5,0.5\n3E7,0.6\n4E1,0.7\n").sheet.columns[0].values).toEqual(["2E5", "3E7", "4E1"]);
+    // beside ordinary numbers they are numbers
+    expect(importText("Dilution,Signal\n1E2,0.5\n1000,0.6\n1E4,0.7\n").sheet.columns[0].values).toEqual([100, 1000, 10000]);
+  });
+  it("takes a row of words above the numbers for the names, with key-value notes above it", () => {
+    const { opts, sheet } = importText("Operator,Lab A\nSample,GFP-1\nTime,Signal\n0,1.5\n1,1.7\n2,1.9\n");
+    expect(opts.headerRow).toBe(3);
+    expect(opts.unitsRow).toBe(0);
+    expect(sheet.columns.map((c) => [c.longName, c.units])).toEqual([
+      ["Time", ""],
+      ["Signal", ""],
+    ]);
+    // a real units row stays one
+    expect(guessLayout([["Time", "Signal"], ["min", "mV"], ["0", "1"], ["1", "2"]])).toEqual({ headerRow: 1, unitsRow: 2, firstDataRow: 3 });
+  });
+  it("joins a comment that holds the delimiter back into the last column", () => {
+    const lines = ["Time;Temp;Comment", ...Array.from({ length: 12 }, (_, i) => `${i};2${i},5;${i === 4 ? "refill; valve 2" : i === 2 ? "door opened" : ""}`)];
+    const p = parseDelimited(lines.join("\n"), "auto");
+    expect(p.rows.every((r) => r.length === 3)).toBe(true);
+    expect(p.rows[5][2]).toBe("refill; valve 2");
+    expect(p.joined).toEqual([5]);
+  });
+  it("takes a file of names only as a header with no data", () => {
+    const { opts, sheet } = importText("x,y,z\n");
+    expect(opts.headerRow).toBe(1);
+    expect(sheet.columns.map((c) => c.longName)).toEqual(["x", "y", "z"]);
+    expect(sheet.columns[0].values).toEqual([]);
+  });
+});

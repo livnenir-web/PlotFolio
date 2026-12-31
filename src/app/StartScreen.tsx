@@ -21,7 +21,7 @@ import { formatKeys } from "./menuModel";
  * it again.
  */
 export function useShowStart(): boolean {
-  const empty = useStore((s) => !s.filePath && s.project.graphs.length === 0 && !s.project.sheets.some((sh) => sh.columns.some((c) => c.values.length > 0 || c.formula)));
+  const empty = useStore((s) => !s.filePath && s.project.graphs.length === 0 && !s.project.sheets.some((sh) => sh.columns.some((c) => c.values.length > 0 || c.formula || c.longName)));
   const seq = useStore((s) => s.loadSeq);
   const dismissedSeq = useDialogs((s) => s.startDismissedSeq);
   return empty && dismissedSeq !== seq;

@@ -169,6 +169,8 @@ export function PlotDialog({ sheetId }: { sheetId: string }) {
   const xyz = matrix && layoutMode === "xyz";
   const needsZ = xyz || type === "scatter3d";
   const noXy = type === "histogram" || type === "box";
+  // a sheet without a single number (empty, or names only) cannot be plotted: say that rather than ask for columns
+  const noNumbers = !sheet?.columns.some((c) => c.values.some((v) => typeof v === "number"));
   const ready = splitOn ? !!split : matrix && !xyz ? true : needsZ ? yIds.length === 1 && !!zId : yIds.length > (paired ? 1 : 0);
   const splitCols = canSplit ? splitCandidates(sheet) : [];
   const splitCol = splitOn ? sheet.columns.find((c) => c.id === splitId) : undefined;
@@ -249,7 +251,7 @@ export function PlotDialog({ sheetId }: { sheetId: string }) {
       </div>
       <div className="plot-side">
       <div className="plot-preview" aria-label="Preview">
-        {preview ? <GraphSvg layout={preview} background widthCss="100%" heightCss="100%" /> : <span className="note">{ready ? "No preview for these columns" : "Choose the columns to see a preview"}</span>}
+        {preview ? <GraphSvg layout={preview} background widthCss="100%" heightCss="100%" /> : <span className="note">{noNumbers ? "This sheet has no numbers yet: paste or import data" : ready ? "No preview for these columns" : "Choose the columns to see a preview"}</span>}
       </div>
       {matrix && (
         <Row label="Data layout" title="Column block: the Y columns of the sheet form the Z grid — each column is one X position (numeric column names give the X values), each row one Y position, and an X column gives the Y values of the rows. Adjustable in the plot inspector.">

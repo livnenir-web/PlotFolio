@@ -1523,6 +1523,12 @@ export function oneUndoStep<T>(fn: () => T): T {
   }
 }
 
+/**
+ * Whether a field edit holds typing that is not one undo step yet (the field's own text undo then applies). A number
+ * field opens its edit on focus, so an edit that has not changed the project yet does not count.
+ */
+export const hasOpenEdit = (): boolean => openEdit !== null && openEdit.start !== useStore.getState().project;
+
 /** Finish the open field edit, if any. Pass the edit's own `end` to finish it only if it is still the open one. */
 export function endEdit(own?: () => boolean | void): void {
   const e = openEdit;
