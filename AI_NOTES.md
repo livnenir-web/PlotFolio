@@ -89,7 +89,11 @@ renderer (no charting library), Glide Data Grid for the sheet, mathjs for formul
   always lands on the object it was typed for and history is never left paused. `endEdit` records the step itself
   (project before the edit, then after), so a field needs no "put the start value back" logic. Never call
   `temporal.pause()` directly. While focused, `TextField` / `NumberField` keep the typed text; when the edit ends
-  they show what is actually stored (a clamped or refused value never stays on screen). `NumberField allowEmpty`
+  they show what is actually stored (a clamped or refused value never stays on screen). ⌘Z / redo in an inspector
+  field that holds no typing of its own (a number field opens its edit on focus, so after Tab the next field is
+  focused but unchanged) is the app's undo, not the browser's text undo (`appUndoKey` in `Fields.tsx`,
+  `undoGoesToApp` in `menu.ts`, `hasOpenEdit` in the store); the field is blurred first. Fields in dialogs keep the
+  text undo. `NumberField allowEmpty`
   means "empty = automatic" and commits `null`. `min` / `max` on a `NumberField` are kept by the field: a number
   outside them is not applied while it is typed, and the nearest limit is applied when the edit ends, so give every
   size, width and count its limits there (`MAX_CANVAS_MM`, `MIN_EXPORT_DPI` / `MAX_EXPORT_DPI` in `defaults.ts`). Sliders and color swatches that write the store use `RangeInput` /
@@ -319,6 +323,18 @@ in the fallback font there (Arial).
 - Bars: width, stacking and direction are read from the first bar plot of the layer (`BarFields` writes them to
   all bar plots); per-plot color mode (plot / per category from `ll.palette` / color-by column), hatch patterns
   (`<pattern>` defs inside the plot group, ids from `barPatternId`) and value labels reuse `plot.labels`.
+- Reference lines: a shape of kind `line`, `coord: "data"`, with `span: "h"` (at the Y value `y1`) or `"v"` (at the X
+  value `x1`). `layoutLayer` draws it from edge to edge of the data area whatever the other coordinates say, its value
+  counts towards the automatic range of its axis (`withRefLines` in `plotAxisExtent`), and `label` is written above its
+  right end (h) or right of its top (v). Made from the Draw menu (middle of the range), the data area's right-click
+  ("Horizontal line here", at the pointer, rounded by `roundAt`) and the axis's right-click; it has no handles, a drag
+  moves its value, and the shape inspector shows "At Y / At X" and the label instead of end points.
+- Right-click on an axis (`axisMenu` in `GraphView.tsx`): Scale, Reversed, Rescale to the data, Add break, Unlink,
+  a line at a value, Grid lines, Line on the opposite side, Edit title, Put back, Hide axis, Axis settings…. The scale
+  switch and the new break are the same code as in the inspector (`graph/axisEdits.ts`: `limitsForScale`,
+  `switchAxisScale`, `addAxisBreak`). The legend's menu: Show active plots, Border, Background, Columns, settings.
+  Unlink (menu and inspector) goes through `withUnlinked` (`panels.ts`): on a copy, it measures the panel before and
+  after and moves the panels below (X) or the row to its right (Y) by what the restored labels need.
 - A new drawn object: `ShapeKind` → `shapeGeometry`/`shapePointsMm` in `layout.ts` → `ShapeG` → `ShapeInspector`
   → drawing tool in `GraphView.tsx` (`drag.kind === "draw"`, `finishPoly`).
 - The app icon: drawn by `scripts/make-icon.py` (two volcanoes as a 3D surface; its header lists the steps from
@@ -363,7 +379,12 @@ in the fallback font there (Arial).
 - Reading files (`io/importText.ts`): `decodeText` (UTF-8, UTF-16, else Windows-1252), then `parseDelimited` (keeps
   where blank lines stood in `breaks`), then `guessLayout`. Rule: a row with numbers is never taken for names or units
   and a row of data never passed over; when in doubt keep the row. The decimal mark is decided once per file or pasted
-  block (`usesDecimalComma`). Excel dates arrive as ISO text (`excelDate`).
+  block (`usesDecimalComma`). Excel dates arrive as ISO text (`excelDate`). A column whose cells are all numbers with a percent sign
+  is read as numbers with the unit % (`percentValues`); cells like `1E2` stay text in a column without ordinary numbers
+  (IDs, `keepIdsAsText`); a row above the numbers whose words are no units (`looksLikeUnits`) is the names, with
+  key-value notes above it; a few rows with more fields than the table, whose last column is text, get the extra
+  fields joined back (`joinOverflow`, `ParsedTable.joined`, said in the import dialog); a file of names only is a
+  header with no data. Typed or pasted `n/a`, `-`, `#N/A` in a column of numbers become empty (`isSoftMissing`).
 - A new tile in the Plot Columns gallery: an entry in `PLOT_KINDS` (`plotKinds.ts`; `apply` turns a new plot of the
   type into the variant) and a picture in `PlotKindIcon.tsx`. `store.plotColumns` / `addPlot` take the same `apply`;
   keep `previewGraph` (`sheet/plotPreview.ts`) in step with what they do, since it builds the preview the same way.

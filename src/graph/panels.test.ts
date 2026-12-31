@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { defaultGraphDefaults, newGraph, newLayer, newProject } from "../model/defaults";
 import type { Graph, Project } from "../model/types";
-import { panelBox, panelLabel, withPanels, withPanelsArranged } from "./panels";
+import { panelBox, panelLabel, withPanels, withPanelsArranged, withUnlinked } from "./panels";
 
 function stacked(n: number): { project: Project; graph: Graph } {
   const project = newProject();
@@ -68,5 +68,19 @@ describe("panels", () => {
     expect([0, 1, 25, 26, 27].map((i) => panelLabel(i, "a"))).toEqual(["a", "b", "z", "aa", "ab"]);
     expect(panelLabel(2, "(A)")).toBe("(C)");
     expect(panelLabel(0, "none")).toBe("");
+  });
+});
+
+describe("unlinking a shared axis", () => {
+  it("makes room below for the numbers and title the panel gets back", () => {
+    const { project, graph } = stacked(3);
+    const shared = withPanels(project, graph, { rows: 3, cols: 1, gapMm: 2, labels: "none", shareX: true }).graph;
+    const p2 = { ...project, graphs: [shared] };
+    expect(overlap(p2, shared)).toBe(false);
+    const top = shared.layers.find((l) => !l.axes.x.showTickLabels)!;
+    const g = withUnlinked(p2, shared, top.id, "x");
+    const p3 = { ...project, graphs: [g] };
+    expect(g.layers.find((l) => l.id === top.id)!.axes.x.showTickLabels).toBe(true);
+    expect(overlap(p3, g)).toBe(false);
   });
 });

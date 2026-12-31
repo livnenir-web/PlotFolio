@@ -207,7 +207,7 @@ export function bracketLabelMm(sh: Shape): number {
 }
 
 export function plotAxisExtent(layer: Layer, which: "x" | "y" | "y2" | "z", ctx: ExtentCtx, positiveOnly: boolean): [number, number] | null {
-  const ext = dataAxisExtent(layer, which, ctx, positiveOnly);
+  const ext = withRefLines(layer, which, dataAxisExtent(layer, which, ctx, positiveOnly), positiveOnly);
   // significance brackets attached to the axes count towards the automatic range of the value axis, with room
   // for their labels, so they stay inside the data area
   const valueAxis = ctx.horizontalBars ? "x" : "y";
@@ -223,6 +223,20 @@ export function plotAxisExtent(layer: Layer, which: "x" | "y" | "y2" | "z", ctx:
       const top = positiveOnly ? v * Math.pow(Math.max(v, hi) / lo, frac / (1 - frac)) : v + ((Math.max(v, hi) - lo) * frac) / (1 - frac);
       hi = Math.max(hi, top);
     }
+  }
+  return [lo, hi];
+}
+
+/** Reference lines (`shape.span`) count towards the automatic range of their axis, so the line is inside the frame. */
+function withRefLines(layer: Layer, which: "x" | "y" | "y2" | "z", ext: [number, number] | null, positiveOnly: boolean): [number, number] | null {
+  if (!ext || (which !== "x" && which !== "y")) return ext;
+  let [lo, hi] = ext;
+  for (const sh of layer.shapes ?? []) {
+    if (!sh.span || sh.coord !== "data" || (sh.span === "h") !== (which === "y")) continue;
+    const v = sh.span === "h" ? sh.y1 : sh.x1;
+    if (!Number.isFinite(v) || (positiveOnly && v <= 0)) continue;
+    lo = Math.min(lo, v);
+    hi = Math.max(hi, v);
   }
   return [lo, hi];
 }
@@ -1002,6 +1016,17 @@ function computeLayerLayout(project: Project, stored: Layer): LayerLayout {
       shapeMm.set(sh.id, { x1: Math.min(...xs), y1: Math.min(...ys), x2: Math.max(...xs), y2: Math.max(...ys) });
       continue;
     }
+    if (sh.span && sh.coord === "data") {
+      // a reference line runs across the whole data area at its one value
+      if (sh.span === "h") {
+        const y = yScale.map(sh.y1) ?? f.yMm + f.hMm;
+        shapeMm.set(sh.id, { x1: f.xMm, y1: y, x2: f.xMm + f.wMm, y2: y });
+      } else {
+        const xv = xScale.map(sh.x1) ?? f.xMm;
+        shapeMm.set(sh.id, { x1: xv, y1: f.yMm, x2: xv, y2: f.yMm + f.hMm });
+      }
+      continue;
+    }
     if (sh.coord === "data") {
       const a = toMmFn(sh.x1, sh.y1);
       const b = toMmFn(sh.x2, sh.y2);
@@ -1022,7 +1047,7 @@ function computeLayerLayout(project: Project, stored: Layer): LayerLayout {
   for (const sh of layer.shapes ?? []) {
     const m = shapeMm.get(sh.id)!;
     // a bracket's ticks and label reach beyond its two end points
-    const pad = sh.kind === "bracket" ? Math.max(sh.headSizeMm, sh.label ? bracketLabelMm(sh) : 0) : 0;
+    const pad = sh.kind === "bracket" ? Math.max(sh.headSizeMm, sh.label ? bracketLabelMm(sh) : 0) : sh.span && sh.label ? bracketLabelMm(sh) : 0;
     boxesB.push({ x0: Math.min(m.x1, m.x2) - pad, y0: Math.min(m.y1, m.y2) - pad, x1: Math.max(m.x1, m.x2) + pad, y1: Math.max(m.y1, m.y2) + pad });
   }
   return { layer, x, y, y2, data, bins, matrices, colors, boxes, categories, barPlots, horizontalBars, palette: project.defaults.colors, legend, excluded, colorScale, is3d, projector, zScale, shapeMm, shapePointsMm, textMm, toData: toDataFn, toMm: toMmFn, bbox: unionBBox(boxesB) };

@@ -2,15 +2,18 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useInspectorSections } from "../ui/Fields";
 import { markupToPlain } from "./textMarkup";
 import { flushSync } from "react-dom";
-import type { Graph, Layer, Plot, Selection, Shape, ShapeKind, TextItem } from "../model/types";
+import type { Axis, Graph, Layer, Plot, Selection, Shape, ShapeKind, TextItem } from "../model/types";
 import type { InteractiveProps } from "./render/GraphSvg";
 import { legendEntryAt, textItemBBox, type BBox, type LayerLayout } from "./layout";
 import { oneUndoStep, pauseHistory, resumeHistory, useStore } from "../model/store";
 import { canExclude, isExcludedPlot, type ExcludeResult } from "../model/exclude";
 import { getPlotData, plotRowIndices } from "./data";
-import { uid, uniqueName } from "../model/defaults";
+import { newShape, uid, uniqueName } from "../model/defaults";
+import { addAxisBreak, drawnRange, limitsForScale, roundAt, switchAxisScale } from "./axisEdits";
+import { showInspectorTab } from "../ui/Fields";
+import { isLogScale as isLogScaleType } from "./ticks";
 import { CANVAS_MARGIN_MM, layoutGraph } from "./layout";
-import { movePanel, withPanelsArranged } from "./panels";
+import { movePanel, withPanelsArranged, withUnlinked } from "./panels";
 import { GraphSvg } from "./render/GraphSvg";
 import { smoothPath } from "./paths";
 import { PX_PER_MM_96, ptToMm } from "./units";
@@ -2279,6 +2282,122 @@ export function GraphView({ graph }: { graph: Graph }) {
     if (made) useDialogs.getState().showToast(`Copied to “${made.name}”`);
   };
 
+  /** A reference line across the data area of a layer, horizontal at a Y value or vertical at an X value; selected. */
+  const addRefLine = (layerId: string, span: "h" | "v", value: number) => {
+    const state = st.getState();
+    const g0 = state.project.graphs.find((g) => g.id === graph.id);
+    if (!g0) return;
+    // the coordinates the line does not use hold the other axis's range, so "Attached to the page" gives a sensible line
+    const other = drawnRange(state.project, g0, layerId, span === "h" ? "x" : "y") ?? { from: 0, to: 1 };
+    const sh: Shape = {
+      ...newShape("line", 0, 0, 0, 0),
+      ...(span === "h" ? { x1: other.from, x2: other.to, y1: value, y2: value } : { x1: value, x2: value, y1: other.from, y2: other.to }),
+      coord: "data",
+      span,
+      dash: "dash",
+      strokeWidthPt: 0.5,
+    };
+    state.updateLayer(graph.id, layerId, (l) => void (l.shapes = [...(l.shapes ?? []), sh]));
+    state.setInspectorCollapsed(false);
+    state.setSelection({ kind: "shape", graphId: graph.id, layerId, shapeId: sh.id });
+  };
+  /** A reference line in the middle of the target layer's range (Draw menu). */
+  const addRefLineMid = (span: "h" | "v") => {
+    const state = st.getState();
+    const target = targetLayer(graph, state.ui.selection);
+    if (!target || target.view3d) return;
+    const r = drawnRange(state.project, graph, target.id, span === "h" ? "y" : "x");
+    if (!r) return;
+    const scale = target.axes[span === "h" ? "y" : "x"].scale;
+    const mid = isLogScaleType(scale) && r.from > 0 && r.to > 0 ? Math.sqrt(r.from * r.to) : (r.from + r.to) / 2;
+    addRefLine(target.id, span, roundAt(mid, r.to - r.from));
+  };
+
+  /** The right-click menu of an axis: the most used axis settings, without opening the inspector. */
+  const axisMenu = (sel: Extract<Selection, { kind: "axis" }>): MenuItem[] => {
+    const state = st.getState();
+    const layer = graph.layers.find((l) => l.id === sel.layerId);
+    const a = layer?.axes[sel.axis];
+    if (!layer || !a) return [];
+    const which = sel.axis;
+    const upd = (fn: (x: Axis) => void) => state.updateAxis(graph.id, layer.id, which, (x) => x && fn(x));
+    const flat = which !== "z" && !layer.view3d;
+    const items: MenuItem[] = [];
+    const scales = [
+      ["linear", "Linear"],
+      ["log", "Log₁₀"],
+      ["log2", "Log₂"],
+      ["ln", "ln"],
+    ] as const;
+    items.push({
+      type: "submenu",
+      label: "Scale",
+      items: scales.map(([v, label]) => ({
+        label,
+        checked: a.scale === v,
+        onSelect: () => {
+          if (a.scale === v) return;
+          const fix = limitsForScale(state.project, layer, which, v);
+          upd((x) => switchAxisScale(x, v, fix));
+        },
+      })),
+    });
+    items.push(
+      { label: "Reversed", checked: !!a.reversed, onSelect: () => upd((x) => void (x.reversed = !a.reversed || undefined)) },
+      { label: "Rescale to the data", disabled: a.auto && !a.breaks.length, onSelect: () => upd((x) => void ((x.auto = true), (x.breaks = []))) },
+    );
+    if (flat) {
+      items.push({
+        label: "Add break",
+        onSelect: () => {
+          const eff = drawnRange(state.project, graph, layer.id, which);
+          if (!eff) return;
+          upd((x) => addAxisBreak(x, eff));
+          state.setInspectorCollapsed(false);
+          const sec = useInspectorSections.getState();
+          sec.setTab("axis", "scale");
+          sec.setOpen("axis/scale", "Axis breaks");
+        },
+      });
+    }
+    if ((which === "x" || which === "y") && a.linkId)
+      items.push({
+        label: "Unlink from the shared axis",
+        onSelect: () => {
+          const made = withUnlinked(state.project, graph, layer.id, which);
+          state.updateGraph(graph.id, (d) => {
+            d.canvas = made.canvas;
+            d.layers = made.layers;
+          });
+        },
+      });
+    items.push({ type: "sep" });
+    if (flat && (which === "x" || which === "y" || which === "y2"))
+      items.push({ label: which === "x" ? "Vertical line at a value" : "Horizontal line at a value", disabled: which === "y2", onSelect: () => addRefLineMid(which === "x" ? "v" : "h") });
+    items.push(
+      { label: "Grid lines", checked: a.grid, onSelect: () => upd((x) => void (x.grid = !a.grid)) },
+      ...(flat ? [{ label: "Line on the opposite side", checked: a.mirror, onSelect: () => upd((x) => void (x.mirror = !a.mirror)) } as MenuItem] : []),
+      { type: "sep" },
+    );
+    if (flat) items.push({ label: "Edit title", onSelect: () => onDoubleClick(sel, null, "title") });
+    // a title or tick labels that were dragged away can be put back
+    const back = (part: "title" | "labels") => () => upd((x) => resetAxisPart(x, part));
+    if (axisPartMoved(a, "title")) items.push({ label: "Put the title back", onSelect: back("title") });
+    if (axisPartMoved(a, "labels")) items.push({ label: "Put the tick labels back", onSelect: back("labels") });
+    items.push(
+      { label: "Hide axis", onSelect: () => upd((x) => void (x.visible = false)) },
+      { type: "sep" },
+      {
+        label: "Axis settings…",
+        onSelect: () => {
+          state.setInspectorCollapsed(false);
+          showInspectorTab("axis", "scale");
+        },
+      },
+    );
+    return items;
+  };
+
   const contextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
     const state = st.getState();
@@ -2290,7 +2409,7 @@ export function GraphView({ graph }: { graph: Graph }) {
     // the data point under the pointer: exclude it (or bring it back), or show its cell
     if (!drag.current) ctmRef.current = null;
     const [pmx, pmy] = toMm(e);
-    const hit = pointNear(layout.layers, pmx, pmy, { prefer: sel.kind === "plot" ? sel.plotId : undefined });
+    const hit = sel.kind === "legend" || sel.kind === "axis" ? null : pointNear(layout.layers, pmx, pmy, { prefer: sel.kind === "plot" ? sel.plotId : undefined });
     if (hit) {
       const row = plotRowIndices(state.project, hit.plot)[hit.i];
       const fmt = (v: number) => Number(v.toPrecision(4)).toString();
@@ -2468,7 +2587,21 @@ export function GraphView({ graph }: { graph: Graph }) {
         { label: nObj > 1 ? `Delete ${nObj} objects` : shp?.kind === "image" ? "Delete image" : "Delete shape", onSelect: deleteSelection },
       );
     } else if (sel.kind === "legend") {
+      const lg = layerById(sel.layerId)?.legend;
+      const setLegend = (fn: (l: NonNullable<typeof lg>) => void) => state.updateLayer(graph.id, sel.layerId, (l) => fn(l.legend));
+      if (lg && !multi.length)
+        items.push(
+          { label: "Show active plots", checked: !!lg.showActive, onSelect: () => setLegend((l) => void (l.showActive = !lg.showActive)) },
+          { label: "Border", checked: lg.border, onSelect: () => setLegend((l) => void (l.border = !lg.border)) },
+          { label: "Background", checked: lg.background, onSelect: () => setLegend((l) => void (l.background = !lg.background)) },
+          { type: "submenu", label: "Columns", items: [1, 2, 3, 4].map((n) => ({ label: String(n), checked: (lg.columns ?? 1) === n, onSelect: () => setLegend((l) => void (l.columns = n === 1 ? undefined : n)) })) },
+          { type: "sep" },
+          { label: "Legend settings…", onSelect: () => state.setInspectorCollapsed(false) },
+          { type: "sep" },
+        );
       items.push({ label: multi.length ? `Delete ${multi.length + 1} objects` : "Hide legend", onSelect: deleteSelection });
+    } else if (sel.kind === "axis" && graph.layers.find((l) => l.id === sel.layerId)?.axes[sel.axis]) {
+      items.push(...axisMenu(sel));
     } else {
       const hiddenCount = graph.layers.length - shownLayers(graph).length;
       if (sel.kind === "axis") {
@@ -2490,6 +2623,20 @@ export function GraphView({ graph }: { graph: Graph }) {
         { label: "Add text", onSelect: addText },
       );
     }
+    // a reference line where the pointer is, on the data area of a flat layer
+    const under = sel.kind === "layer" || sel.kind === "plot" || sel.kind === "canvas" ? layout.layers.find((x) => !x.is3d && pmx >= x.layer.frame.xMm && pmx <= x.layer.frame.xMm + x.layer.frame.wMm && pmy >= x.layer.frame.yMm && pmy <= x.layer.frame.yMm + x.layer.frame.hMm) : undefined;
+    if (under && !under.x.scale.categories) {
+      const xs = under.x.scale;
+      const ys = under.y.scale;
+      const yv = roundAt(ys.invert(pmy), ys.to - ys.from);
+      const xv = roundAt(xs.invert(pmx), xs.to - xs.from);
+      const fmtV = (v: number) => Number(v.toPrecision(4)).toString();
+      items.push(
+        { type: "sep" },
+        ...(ys.categories ? [] : [{ label: `Horizontal line here (y = ${fmtV(yv)})`, onSelect: () => addRefLine(under.layer.id, "h", yv) } as MenuItem]),
+        { label: `Vertical line here (x = ${fmtV(xv)})`, onSelect: () => addRefLine(under.layer.id, "v", xv) },
+      );
+    }
     items.push({ type: "sep" }, { label: "Export graph…", shortcut: keyHint("exportGraph"), onSelect: () => useDialogs.getState().setExportDialog({ graphId: graph.id }) }, { label: "Copy as SVG", onSelect: () => void exportGraphAs(graph.id, "clipboard-svg") }, { label: "Copy as PNG", onSelect: () => void exportGraphAs(graph.id, "clipboard-png") });
     openMenu(e, items);
   };
@@ -2502,7 +2649,9 @@ export function GraphView({ graph }: { graph: Graph }) {
     return shp && mm ? { ...shp, ...mm, layerId: selection.layerId, pointsMm } : undefined;
   })() : undefined;
   const shapeHandles = (shp: Shape & { pointsMm?: { x: number; y: number }[] }): [number, number][] =>
-    shp.pointsMm
+    shp.span
+      ? [] // a reference line is moved as a whole; its value is typed in the inspector
+      : shp.pointsMm
       ? shp.pointsMm.map((p): [number, number] => [p.x, p.y])
       : shp.kind === "line" || shp.kind === "arrow" || shp.kind === "bracket"
       ? [
@@ -2642,6 +2791,9 @@ export function GraphView({ graph }: { graph: Graph }) {
               { label: "Rectangle", onSelect: () => setDrawTool("rect") },
               { label: "Ellipse", onSelect: () => setDrawTool("ellipse") },
               { label: "Bracket (for significance stars)", onSelect: () => setDrawTool("bracket") },
+              { type: "sep" },
+              { label: "Horizontal line at a value", onSelect: () => addRefLineMid("h") },
+              { label: "Vertical line at a value", onSelect: () => addRefLineMid("v") },
               { type: "sep" },
               { label: "Free-form (pen)", onSelect: () => setDrawTool("freehand") },
               { label: "Polyline (click points, double-click to finish)", onSelect: () => setDrawTool("polyline") },

@@ -37,13 +37,13 @@ function CoordModeField({ graph, layer, mode, onSwitch }: { graph: Graph; layer:
 }
 import { confirmDialog } from "../../ui/confirm";
 import { AddPlotBlock, PlotSourceFields, isMatrixType } from "./PlotSourceFields";
-import { parseNumberList, positiveLogLimits, remapSourceToSheet } from "./edits";
+import { parseNumberList, remapSourceToSheet } from "./edits";
 import { BreaksEditor } from "./BreaksEditor";
+import { limitsForScale, switchAxisScale } from "../axisEdits";
 import { formatCustomTicks, parseCustomTicks } from "../customTicks";
 import { PALETTES, paletteIdOf } from "../../model/palettes";
 import { groupMembers, groupOf } from "../../model/plotGroups";
-import { movePanel } from "../panels";
-import { unlinkAxis } from "../../model/linkedAxes";
+import { movePanel, withUnlinked } from "../panels";
 import { PlotGroupSection, PlotList } from "./PlotGroups";
 import { keyHint } from "../../app/shortcuts";
 import { ALT_KEY, formatKeys, MOD_KEY } from "../../app/menuModel";
@@ -543,15 +543,6 @@ function AxisInspector({ graph, layer, which }: { graph: Graph; layer: Layer; wh
   // the range in the order it is stored: "Reversed" flips it when the scale is built, so the drawn (flipped) ends are
   // put back before they are shown in the fields or stored as manual limits
   const eff = axis.reversed && scale && !scale.categories ? { from: drawn.to, to: drawn.from, step: drawn.step } : drawn;
-  /** The automatic range this axis would have as `scale` (unflipped): what a log axis falls back to. */
-  const autoRangeAs = (l: Layer, w: typeof which, sc: Axis["scale"]): { from: number; to: number } => {
-    const a = l.axes[w];
-    if (!a) return { from: 1, to: 1000 };
-    const probe: Layer = { ...l, axes: { ...l.axes, [w]: { ...a, scale: sc, auto: true, reversed: undefined, breaks: [] } } };
-    const pl = layoutLayer(st.getState().project, probe);
-    const s = w === "x" ? pl.x.scale : w === "y" ? pl.y.scale : w === "y2" ? pl.y2?.scale : pl.zScale;
-    return s ? { from: Math.min(s.from, s.to), to: Math.max(s.from, s.to) } : { from: 1, to: 1000 };
-  };
   /** On a log axis a limit must be above 0: a typed 0 or less is refused (the field then shows the stored value). */
   const setLimit = (end: "from" | "to", v: number) =>
     upd((a) => {
@@ -615,12 +606,13 @@ function AxisInspector({ graph, layer, which }: { graph: Graph; layer: Layer; wh
             <button
               className="btn small"
               title="Give this panel an axis of its own again, with its numbers and title"
-              onClick={() =>
-                st.getState().updateGraph(graph.id, (g) => {
-                  const l = g.layers.find((x) => x.id === layer.id);
-                  if (l) unlinkAxis(g, l, which);
-                })
-              }
+              onClick={() => {
+                const made = withUnlinked(st.getState().project, graph, layer.id, which);
+                st.getState().updateGraph(graph.id, (d) => {
+                  d.canvas = made.canvas;
+                  d.layers = made.layers;
+                });
+              }}
             >
               Unlink
             </button>
@@ -640,28 +632,15 @@ function AxisInspector({ graph, layer, which }: { graph: Graph; layer: Layer; wh
               // limits the fields can show (from its data), instead of silently drawing an automatic range
               const project = st.getState().project;
               const g0 = project.graphs.find((x) => x.id === graph.id);
-              const fixes = new Map<string, { from: number; to: number }>();
-              if (isLogScale(v) && g0) {
-                for (const ref of [{ layerId: layer.id, axis: which }, ...others]) {
-                  const l = g0.layers.find((x) => x.id === ref.layerId);
-                  const a = l?.axes[ref.axis];
-                  if (!l || !a || a.auto || (a.from > 0 && a.to > 0)) continue;
-                  fixes.set(ref.layerId + ":" + ref.axis, positiveLogLimits(a.from, a.to, autoRangeAs(l, ref.axis, v)));
-                }
+              const fixes = new Map<string, { from: number; to: number } | undefined>();
+              for (const ref of [{ layerId: layer.id, axis: which }, ...others]) {
+                const l = g0?.layers.find((x) => x.id === ref.layerId);
+                if (l) fixes.set(ref.layerId + ":" + ref.axis, limitsForScale(project, l, ref.axis, v));
               }
               st.getState().updateGraph(graph.id, (g) => {
                 for (const ref of [{ layerId: layer.id, axis: which }, ...others]) {
                   const a = g.layers.find((l) => l.id === ref.layerId)?.axes[ref.axis];
-                  if (!a) continue;
-                  const wasLog = isLogScale(a.scale);
-                  a.scale = v;
-                  // a step means different things on linear and log axes (values vs. powers), so it starts over
-                  if (isLogScale(v) !== wasLog) a.majorStep = null;
-                  // sensible default minor ticks when switching families
-                  if (isLogScale(v) && !wasLog) a.minorCount = v === "log" ? 8 : 1;
-                  if (!isLogScale(v) && wasLog) a.minorCount = 1;
-                  const fix = fixes.get(ref.layerId + ":" + ref.axis);
-                  if (fix) Object.assign(a, fix);
+                  if (a) switchAxisScale(a, v, fixes.get(ref.layerId + ":" + ref.axis));
                 }
               });
             }}
@@ -1744,7 +1723,8 @@ function ShapeInspector({ graph, layer, shape }: { graph: Graph; layer: Layer; s
   const isBracket = shape.kind === "bracket";
   const isLine = shape.kind === "line" || shape.kind === "arrow" || isBracket;
   const isImage = shape.kind === "image";
-  const title = { line: "Line", arrow: "Arrow", rect: "Rectangle", ellipse: "Ellipse", image: "Image", polyline: "Polyline", polygon: "Polygon", freehand: "Free-form line", bracket: "Bracket" }[shape.kind];
+  const refLine = shape.kind === "line" && shape.coord === "data" ? shape.span : undefined;
+  const title = refLine === "h" ? "Horizontal line" : refLine === "v" ? "Vertical line" : { line: "Line", arrow: "Arrow", rect: "Rectangle", ellipse: "Ellipse", image: "Image", polyline: "Polyline", polygon: "Polygon", freehand: "Free-form line", bracket: "Bracket" }[shape.kind];
   const labelStyle: TextStyle = shape.labelStyle ?? { font: "Arial", sizePt: 8, bold: false, italic: false, color: "#000000" };
   const isPoints = !!shape.points;
   const mode: CoordMode = shape.coord ?? "mm";
@@ -1874,6 +1854,18 @@ function ShapeInspector({ graph, layer, shape }: { graph: Graph; layer: Layer; s
           <FontFields style={labelStyle} onChange={(p) => upd((s) => void (s.labelStyle = { ...(s.labelStyle ?? labelStyle), ...p }))} />
         </Group>
       )}
+      {refLine && (
+        <Group info="A line across the whole data area at one value. It stays at that value when the axis range changes, and the automatic range includes it. Drag it to move it.">
+          <Row label={refLine === "h" ? "At Y" : "At X"} title="The axis value the line marks">
+            <NumberField value={refLine === "h" ? shape.y1 : shape.x1} onCommit={(v) => upd((s) => void (refLine === "h" ? ((s.y1 = v), (s.y2 = v)) : ((s.x1 = v), (s.x2 = v))))} />
+          </Row>
+          <Row label="Label" title={refLine === "h" ? "Written above the right end of the line (markup allowed)" : "Written beside the top of the line (markup allowed)"}>
+            <TextField value={shape.label ?? ""} placeholder="None" onCommit={(v) => upd((s) => void (s.label = v || undefined))} />
+          </Row>
+          {shape.label && <FontFields style={labelStyle} onChange={(p) => upd((s) => void (s.labelStyle = { ...(s.labelStyle ?? labelStyle), ...p }))} />}
+        </Group>
+      )}
+      {!refLine && (
       <Group
         id="bounds"
         title={isLine ? `End points (${unit})` : `Bounds (${unit})`}
@@ -1952,6 +1944,7 @@ function ShapeInspector({ graph, layer, shape }: { graph: Graph; layer: Layer; s
           </Row>
         )}
       </Group>
+      )}
       {isImage && (
         <Group title="Picture">
           {shape.name && (
@@ -2060,7 +2053,7 @@ function ShapeInspector({ graph, layer, shape }: { graph: Graph; layer: Layer; s
           </Row>
         )}
       </Group>
-      {isImage || isBracket ? null : isLine || shape.kind === "polyline" || shape.kind === "freehand" ? (
+      {isImage || isBracket || refLine ? null : isLine || shape.kind === "polyline" || shape.kind === "freehand" ? (
         <Group title="Ends" info="What is drawn at the start and at the end of the line: an arrow head, a symbol centered on the end point, or a bar across it.">
           {(["start", "end"] as const).map((which) => (
             <Row key={which} label={which === "start" ? "Start" : "End"}>

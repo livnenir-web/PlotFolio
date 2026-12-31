@@ -5,7 +5,7 @@
 
 import type { Graph, GraphDefaults, Layer, Project, TextItem } from "../model/types";
 import { MAX_CANVAS_MM, newLayer, uid, uniqueName } from "../model/defaults";
-import { linkAxes, unlinkAxis } from "../model/linkedAxes";
+import { linkAxes, unlinkAxis, type LinkableAxis } from "../model/linkedAxes";
 import { shownLayers } from "../model/figure";
 import { CANVAS_MARGIN_MM, layoutLayer, type BBox } from "./layout";
 import { lineHeightMm } from "./units";
@@ -242,4 +242,47 @@ export function withPanels(project: Project, graph: Graph, req: PanelsRequest): 
   // linked axes find each other through the project: let it hold the figure being made
   const added = makePanels({ ...project, graphs: project.graphs.map((x) => (x.id === g.id ? g : x)) }, g, req);
   return { graph: copyOf(g), added };
+}
+
+/**
+ * Unlink one axis of a panel (`unlinkAxis`) on a copy, and make room for the tick labels and title it gets back: an
+ * X axis grows downwards, so the panels below it move down; a Y axis grows to the left, so the panel and the panels
+ * right of it in its row move right. The page grows with them. Returns the graph to store.
+ */
+export function withUnlinked(project: Project, graph: Graph, layerId: string, which: LinkableAxis): Graph {
+  const g = copyOf(graph);
+  const inProject = (x: Graph): Project => ({ ...project, graphs: project.graphs.map((o) => (o.id === x.id ? x : o)) });
+  const l = g.layers.find((x) => x.id === layerId);
+  if (!l) return g;
+  const before = panelBox(inProject(g), l);
+  unlinkAxis(g, l, which);
+  const g2 = copyOf(g);
+  const l2 = g2.layers.find((x) => x.id === layerId)!;
+  const after = panelBox(inProject(g2), l2);
+  const f = l2.frame;
+  const overlapsX = (o: Layer) => o.frame.xMm < f.xMm + f.wMm && o.frame.xMm + o.frame.wMm > f.xMm;
+  const overlapsY = (o: Layer) => o.frame.yMm < f.yMm + f.hMm && o.frame.yMm + o.frame.hMm > f.yMm;
+  if (which === "x") {
+    const grow = after.y1 - before.y1;
+    if (grow > 0.05) {
+      const below = g2.layers.filter((o) => o !== l2 && !o.hidden && o.frame.yMm >= f.yMm + f.hMm - 0.05 && overlapsX(o));
+      for (const o of below) movePanel(o, 0, r1(grow));
+      if (below.length && !g2.canvas.autoHeight) {
+        const bottom = Math.max(...g2.layers.filter((o) => !o.hidden).map((o) => o.frame.yMm + o.frame.hMm)) + grow;
+        if (bottom + CANVAS_MARGIN_MM > g2.canvas.heightMm) g2.canvas.heightMm = Math.min(MAX_CANVAS_MM, Math.ceil((bottom + CANVAS_MARGIN_MM) * 2) / 2);
+      }
+    }
+  } else {
+    const grow = before.x0 - after.x0;
+    if (grow > 0.05) {
+      const left = g2.layers.filter((o) => o !== l2 && !o.hidden && o.frame.xMm + o.frame.wMm <= f.xMm + 0.05 && overlapsY(o));
+      if (left.length) {
+        const row = g2.layers.filter((o) => !o.hidden && o.frame.xMm >= f.xMm - 0.05 && overlapsY(o));
+        for (const o of row) movePanel(o, r1(grow), 0);
+        const right = Math.max(...row.map((o) => panelBox(inProject(g2), o).x1)) + grow;
+        if (right + CANVAS_MARGIN_MM > g2.canvas.widthMm) g2.canvas.widthMm = Math.min(MAX_CANVAS_MM, Math.ceil((right + CANVAS_MARGIN_MM) * 2) / 2);
+      }
+    }
+  }
+  return copyOf(g2);
 }

@@ -259,6 +259,13 @@ export interface Shape {
    * reordered, and is not drawn while either one is hidden.
    */
   between?: [string, string];
+  /**
+   * kind "line", attached to the axes: a reference line across the whole data area, horizontal ("h", at the Y value
+   * y1) or vertical ("v", at the X value x1). The other coordinates are ignored, so the line always reaches from edge
+   * to edge whatever the range. `label`, if set, is written at its right end (h) or top (v). The value counts towards
+   * the automatic range of its axis.
+   */
+  span?: "h" | "v";
 }
 
 export type ColormapName =

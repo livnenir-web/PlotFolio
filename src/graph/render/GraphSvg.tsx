@@ -383,6 +383,17 @@ const ShapeG = memo(function ShapeG({ shape, mm, pointsMm, graphId, layerId, sel
         <line x1={fmtMm(ax)} y1={fmtMm(ay)} x2={fmtMm(bx)} y2={fmtMm(by)} stroke={sh.stroke} strokeWidth={lw} strokeDasharray={dasharray} strokeLinecap="round" />
         <LineEndMark kind={end} x={sh.x2} y={sh.y2} dx={dx} dy={dy} size={sh.headSizeMm} color={sh.stroke} lw={lw} />
         <LineEndMark kind={start} x={sh.x1} y={sh.y1} dx={-dx} dy={-dy} size={sh.headSizeMm} color={sh.stroke} lw={lw} />
+        {sh.span && sh.label && (
+          // a reference line's label: above its right end, or right of its top end (reading upward), inside the frame
+          <MarkupText
+            text={sh.label}
+            x={Number(fmtMm(sh.span === "h" ? Math.max(sh.x1, sh.x2) - 0.8 : sh.x1 + 0.8 + ptToMm((sh.labelStyle ?? BRACKET_LABEL).sizePt) * 0.75))}
+            y={Number(fmtMm(sh.span === "h" ? sh.y1 - 0.8 : Math.min(sh.y1, sh.y2) + 0.8))}
+            style={sh.labelStyle ?? BRACKET_LABEL}
+            anchor="end"
+            rotate={sh.span === "v" ? -90 : undefined}
+          />
+        )}
         {interactive && <line className="hit" x1={fmtMm(sh.x1)} y1={fmtMm(sh.y1)} x2={fmtMm(sh.x2)} y2={fmtMm(sh.y2)} stroke={HIT} strokeWidth={Math.max(lw + 1.5, 2)} />}
         {selected && <line x1={fmtMm(sh.x1)} y1={fmtMm(sh.y1)} x2={fmtMm(sh.x2)} y2={fmtMm(sh.y2)} stroke="#007aff" strokeOpacity={0.4} strokeWidth={lw + 0.8} pointerEvents="none" />}
       </g>
