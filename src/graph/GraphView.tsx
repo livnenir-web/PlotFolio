@@ -13,7 +13,7 @@ import { addAxisBreak, drawnRange, limitsForScale, roundAt, switchAxisScale } fr
 import { showInspectorTab } from "../ui/Fields";
 import { isLogScale as isLogScaleType } from "./ticks";
 import { CANVAS_MARGIN_MM, layoutGraph } from "./layout";
-import { movePanel, withPanelsArranged, withUnlinked } from "./panels";
+import { fitCanvasToContent, movePanel, withPanelsArranged, withUnlinked } from "./panels";
 import { GraphSvg } from "./render/GraphSvg";
 import { smoothPath } from "./paths";
 import { PX_PER_MM_96, ptToMm } from "./units";
@@ -2310,7 +2310,7 @@ export function GraphView({ graph }: { graph: Graph }) {
     if (!r) return;
     const scale = target.axes[span === "h" ? "y" : "x"].scale;
     const mid = isLogScaleType(scale) && r.from > 0 && r.to > 0 ? Math.sqrt(r.from * r.to) : (r.from + r.to) / 2;
-    addRefLine(target.id, span, roundAt(mid, r.to - r.from));
+    addRefLine(target.id, span, roundAt(mid, r.to - r.from, isLogScaleType(scale)));
   };
 
   /** The right-click menu of an axis: the most used axis settings, without opening the inspector. */
@@ -2628,8 +2628,8 @@ export function GraphView({ graph }: { graph: Graph }) {
     if (under && !under.x.scale.categories) {
       const xs = under.x.scale;
       const ys = under.y.scale;
-      const yv = roundAt(ys.invert(pmy), ys.to - ys.from);
-      const xv = roundAt(xs.invert(pmx), xs.to - xs.from);
+      const yv = roundAt(ys.invert(pmy), ys.to - ys.from, isLogScaleType(ys.tickInfo(ys.invert(pmy)).scale));
+      const xv = roundAt(xs.invert(pmx), xs.to - xs.from, isLogScaleType(xs.tickInfo(xs.invert(pmx)).scale));
       const fmtV = (v: number) => Number(v.toPrecision(4)).toString();
       items.push(
         { type: "sep" },
@@ -2750,6 +2750,15 @@ export function GraphView({ graph }: { graph: Graph }) {
   const handle = 6 / pxPerMm; // handle size in mm so it stays 6px on screen
 
   // a legend that crosses the right edge of the page is cut off in exports: say so, and offer the room it needs
+  // an axis (its title or numbers) that crosses an edge of the page: named in the status bar, never changed silently
+  const axisCut = layout.layers.some((ll) =>
+    [ll.x, ll.y, ll.y2].some((ag) => {
+      if (!ag || ll.is3d || !ag.axis.visible) return false;
+      const b = ag.bbox;
+      const onPage = b.x1 > 0 && b.y1 > 0 && b.x0 < layout.widthMm && b.y0 < layout.heightMm;
+      return onPage && (b.x0 < -0.05 || b.y0 < -0.05 || b.x1 > layout.widthMm + 0.05 || b.y1 > layout.heightMm + 0.05);
+    }),
+  );
   const legendCutMm = layout.layers.reduce((m, ll) => (ll.layer.legend.visible && ll.legend.entries.length && ll.legend.x < layout.widthMm && ll.legend.x + ll.legend.w > layout.widthMm ? Math.max(m, ll.legend.x + ll.legend.w) : m), 0);
 
   return (
@@ -3214,6 +3223,14 @@ export function GraphView({ graph }: { graph: Graph }) {
             A legend is cut off at the page edge
             <button className="btn small" onClick={() => useStore.getState().updateGraph(graph.id, (g) => void (g.canvas.widthMm = Math.ceil((legendCutMm + CANVAS_MARGIN_MM) * 2) / 2))}>
               Widen the page
+            </button>
+          </span>
+        )}
+        {!layerMode && axisCut && (
+          <span className="cut-note" title="Part of an axis title or of its numbers lies beyond the edge of the page and would be cut off in an export. Fit the page to the figure, shorten the title, or move the panel.">
+            An axis title is cut off at the page edge
+            <button className="btn small" onClick={() => useStore.getState().updateGraph(graph.id, (g) => fitCanvasToContent(g, layout.content))}>
+              Fit the page
             </button>
           </span>
         )}

@@ -186,10 +186,11 @@ export function Layer3DG({ ll, graphId, sel, interactive, pd, dbl }: { ll: Layer
   return (
     <>
       <g className="panes">{panes}</g>
-      <g className="plots">{prims.map((p, i) => <g key={i}>{p.node}</g>)}</g>
+      {/* the floor and the two far walls lie behind the data: their edges are drawn before it */}
       <g className="box-edges" stroke="#000000" strokeWidth={lw * 0.6} fill="none" opacity={0.6}>
         <path d={`M${pt(0, 0, bottomW)}L${pt(1, 0, bottomW)}L${pt(1, 1, bottomW)}L${pt(0, 1, bottomW)}Z M${pt(farU, 0, 0)}L${pt(farU, 1, 0)}L${pt(farU, 1, 1)}L${pt(farU, 0, 1)}Z M${pt(0, farV, 0)}L${pt(1, farV, 0)}L${pt(1, farV, 1)}L${pt(0, farV, 1)}Z`} />
       </g>
+      <g className="plots">{prims.map((p, i) => <g key={i}>{p.node}</g>)}</g>
       {axes}
       {interactive && <rect className="hit layer-hit" x={f.xMm} y={f.yMm} width={f.wMm} height={f.hMm} fill={HIT} style={{ cursor: "move" }} {...pd(layerSel)} {...dbl(layerSel)} />}
       {selected && null}

@@ -22,6 +22,19 @@ export function panelBox(project: Project, layer: Layer): BBox {
   return layoutLayer(project, bare).bbox;
 }
 
+/**
+ * Fit canvas to content (inside a store update): the page ends a margin past the content, and what stands out over
+ * the left or top edge (a long title) comes onto the page, everything moving together. `content` is `layout.content`.
+ */
+export function fitCanvasToContent(g: Graph, content: BBox): void {
+  const dx = content.x0 < 0 ? CANVAS_MARGIN_MM - content.x0 : 0;
+  const dy = content.y0 < 0 ? CANVAS_MARGIN_MM - content.y0 : 0;
+  for (const l of g.layers) movePanel(l, dx, dy);
+  g.canvas.widthMm = Math.ceil((content.x1 + dx + CANVAS_MARGIN_MM) * 2) / 2;
+  g.canvas.heightMm = Math.ceil((content.y1 + dy + CANVAS_MARGIN_MM) * 2) / 2;
+  g.canvas.autoHeight = false;
+}
+
 /** Move a panel: its frame and, with it, the free labels and drawings that belong to it. */
 export function movePanel(l: Layer, dx: number, dy: number): void {
   if (!dx && !dy) return;
@@ -54,6 +67,8 @@ export interface PanelCell {
   layerId: string;
   cellX: number;
   frameY: number;
+  /** the top of the panel's measured box (a long Y title reaches above its data area) */
+  boxTop: number;
 }
 
 /**
@@ -72,11 +87,16 @@ export function arrangePanels(project: Project, g: Graph, layerIds: string[], co
   const nr = Math.ceil(n / nc);
   const gap = Math.max(0, gapMm);
   const top = opts.topRoomMm ?? 0;
+  // Room above a data area: what the panel itself needs there (tick labels, a title) or the room asked for, whichever
+  // is more. A panel that reaches higher than the room asked for (a long Y title) gets that room on top of its own,
+  // so a panel label can stand above the title instead of on it.
+  const over = (c: (typeof cells)[number]) => c.l.frame.yMm - c.b.y0;
+  const above = (c: (typeof cells)[number]) => (top > 0 && over(c) > top ? over(c) + top : Math.max(top, over(c)));
   let x0 = Infinity;
   let y0 = Infinity;
   for (const c of cells) {
     x0 = Math.min(x0, c.b.x0);
-    y0 = Math.min(y0, c.b.y0 - Math.max(0, top - (c.l.frame.yMm - c.b.y0)));
+    y0 = Math.min(y0, c.l.frame.yMm - above(c));
   }
   // a figure whose labels stick out past the page edge starts at the page margin
   x0 = Math.max(x0, CANVAS_MARGIN_MM);
@@ -88,7 +108,7 @@ export function arrangePanels(project: Project, g: Graph, layerIds: string[], co
   const colL = Array.from({ length: nc }, (_, c) => most(inCol(c), (x) => x.l.frame.xMm - x.b.x0));
   const colW = Array.from({ length: nc }, (_, c) => most(inCol(c), (x) => x.l.frame.wMm));
   const colR = Array.from({ length: nc }, (_, c) => most(inCol(c), (x) => x.b.x1 - (x.l.frame.xMm + x.l.frame.wMm)));
-  const rowT = Array.from({ length: nr }, (_, r) => Math.max(top, most(inRow(r), (x) => x.l.frame.yMm - x.b.y0)));
+  const rowT = Array.from({ length: nr }, (_, r) => Math.max(top, most(inRow(r), above)));
   const rowH = Array.from({ length: nr }, (_, r) => most(inRow(r), (x) => x.l.frame.hMm));
   const rowB = Array.from({ length: nr }, (_, r) => most(inRow(r), (x) => x.b.y1 - (x.l.frame.yMm + x.l.frame.hMm)));
   const colX: number[] = [];
@@ -106,11 +126,13 @@ export function arrangePanels(project: Project, g: Graph, layerIds: string[], co
   const right = x - gap;
   const bottom = y - gap;
   const out: PanelCell[] = [];
-  cells.forEach(({ l }, i) => {
+  cells.forEach((cell, i) => {
+    const { l } = cell;
     const c = i % nc;
     const r = Math.floor(i / nc);
+    const up = over(cell);
     movePanel(l, r1(colX[c] + colL[c]) - l.frame.xMm, r1(rowY[r] + rowT[r]) - l.frame.yMm);
-    out.push({ layerId: l.id, cellX: r1(colX[c]), frameY: l.frame.yMm });
+    out.push({ layerId: l.id, cellX: r1(colX[c]), frameY: l.frame.yMm, boxTop: l.frame.yMm - up });
   });
   const half = (v: number) => Math.min(MAX_CANVAS_MM, Math.ceil(v * 2) / 2);
   if (right + CANVAS_MARGIN_MM > g.canvas.widthMm) g.canvas.widthMm = half(right + CANVAS_MARGIN_MM);
@@ -138,6 +160,17 @@ export function panelLabel(i: number, style: PanelLabels): string {
 
 /** A free label that reads like a panel label: one or two letters, with or without brackets. */
 const LOOKS_LIKE_LABEL = /^\(?[A-Za-z]{1,2}\)?$/;
+
+/** The panel labels a figure carries now (read from the letter of its first labelled panel), so Panels… opens with them. */
+export function panelLabelsOf(g: Graph): PanelLabels {
+  for (const l of g.layers) {
+    const t = l.texts.find((x) => x.coord !== "data" && !x.fitId && LOOKS_LIKE_LABEL.test(x.text.trim()))?.text.trim();
+    if (!t) continue;
+    const upper = /[A-Z]/.test(t);
+    return t.startsWith("(") ? (upper ? "(A)" : "(a)") : upper ? "A" : "a";
+  }
+  return "none";
+}
 
 export interface PanelsRequest {
   rows: number;
@@ -214,7 +247,9 @@ export function makePanels(project: Project, g: Graph, req: PanelsRequest, d: Gr
     cells.forEach((cell, i) => {
       const l = g.layers.find((x) => x.id === cell.layerId)!;
       const text = panelLabel(i, req.labels);
-      const at = { xMm: cell.cellX, yMm: r1(cell.frameY - 1 - lineHeightMm(style) * 0.25) };
+      // above the data area, or above the panel's box where that reaches higher than the label's room (a long Y title)
+      const base = cell.frameY - cell.boxTop > topRoom ? cell.boxTop : cell.frameY;
+      const at = { xMm: cell.cellX, yMm: r1(base - 1 - lineHeightMm(style) * 0.25) };
       const old = l.texts.find((t) => t.coord !== "data" && !t.fitId && LOOKS_LIKE_LABEL.test(t.text.trim()));
       if (old) Object.assign(old, { text, ...at, anchor: "start", rotation: 0 });
       else {

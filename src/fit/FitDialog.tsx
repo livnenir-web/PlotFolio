@@ -147,7 +147,18 @@ export function FitPanel({ graphId, layerId, plotId }: { graphId: string; layerI
       setFitPlotIdDone(id);
       setOutcome(out);
       setGuess(out.result.params.map((v) => Number(v.toPrecision(6))));
-      useDialogs.getState().showToast(existingFit ? "Fit updated" : newLabel ? "Fit curve and report sheet added; results label placed right of the page" : "Fit curve and report sheet added");
+      // a fit that did not work out is not announced as a plain success: the toast says so and the note is brought into view
+      const doubt = !out.result.converged || !!out.result.warning;
+      useDialogs.getState().showToast(
+        doubt
+          ? `${existingFit ? "Fit updated" : "Fit added"}, but ${out.result.converged ? "some parameters could not be determined" : "it did not converge"}: see the note in the fit panel`
+          : existingFit
+            ? "Fit updated"
+            : newLabel
+              ? "Fit curve and report sheet added; results label placed right of the page"
+              : "Fit curve and report sheet added",
+      );
+      if (doubt) setTimeout(() => document.querySelector(".fit-warning, .fit-panel .danger")?.scrollIntoView({ block: "nearest" }), 60);
       if (!existingFit && newLabel && id) {
         const l = useStore.getState().project.graphs.find((g) => g.id === graphId)?.layers.find((x) => x.id === layerId);
         revealFitLabel(l?.texts.find((t) => t.fitId === id)?.id);

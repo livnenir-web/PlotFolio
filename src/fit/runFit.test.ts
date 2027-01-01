@@ -286,6 +286,6 @@ describe("the scale of a fit in a project", () => {
     const report = st().project.sheets.find((s) => s.id === fit.reportSheetId)!;
     expect(report.columns[2].values.slice(0, 2)).toEqual(["not determined", "not determined"]);
     expect(report.columns[0].values).toContain("Note");
-    expect(report.columns[1].values[report.columns[1].values.length - 1]).toBe("yes");
+    expect(report.columns[1].values[report.columns[1].values.length - 1]).toBe("yes, but see Note");
   });
 });

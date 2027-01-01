@@ -7,7 +7,7 @@ import { fmtMm, ptToMm } from "../units";
 import { bandPath as areaPath, cutPolylineEnd, dashArray, errorArm, lineEndOf, linePath, type Pt, smoothPath, shapeSmoothing } from "../paths";
 import { isLogScale } from "../ticks";
 import { peakComponents } from "../../fit/peaks";
-import { BarG, BoxG, PairLinesG, hasPairLines, ColorScaleG, ContourG, HeatmapG, barPatternId } from "./plots2d";
+import { BarG, BoxG, PairLinesG, errorBarsOnTop, hasPairLines, ColorScaleG, ContourG, HeatmapG, barPatternId } from "./plots2d";
 import type { AxisScale } from "../scales";
 import { escapeMarkup } from "../../model/markupEscape";
 import { Layer3DG } from "./Layer3D";
@@ -208,6 +208,12 @@ const LayerG = memo(function LayerG({ ll, index, graphId, sel, layerMode, intera
             {layer.plots.map((p) => (
               <PlotG key={p.id} ll={ll} plot={p} graphId={graphId} selected={isSel(sel, (x) => x.kind === "plot" && x.plotId === p.id)} interactive={interactive} pd={pd} dbl={dbl} clip={front ? clipId : undefined} />
             ))}
+            {errorBarsOnTop(ll) &&
+              ll.barPlots.map((p) => (
+                <g key={`e-${p.id}`} className="plot-errors" data-plot-id={p.id} opacity={ll.anim?.plotOpacity.get(p.id)} pointerEvents="none">
+                  <BarG ll={ll} plot={p} interactive={false} part="errors" />
+                </g>
+              ))}
           </g>
           {[ll.x, ll.y, ll.y2].map((ag) => (ag ? <AxisG key={ag.which} ll={ll} ag={ag} graphId={graphId} selected={axisSelected(ag.which)} interactive={interactive} pd={pd} dbl={dbl} /> : null))}
         </>
@@ -323,6 +329,8 @@ function LineEndMark({ kind, x, y, dx, dy, size, color, lw }: { kind: LineEnd | 
 }
 
 const isCdf = (p: Plot) => p.type === "histogram" && p.histogram?.display === "cdf";
+/** The fill opacity of a histogram's bars when they are see-through; undefined (no attribute) for opaque bars and other plots. */
+const histFillOpacity = (p: Plot): number | undefined => (p.type === "histogram" && p.histogram?.fillOpacity != null && p.histogram.fillOpacity < 1 ? p.histogram.fillOpacity : undefined);
 
 const BRACKET_LABEL: TextStyle = { font: "Arial", sizePt: 8, bold: false, italic: false, color: "#000000" };
 
@@ -549,7 +557,7 @@ const PlotG = memo(function PlotG({ ll, plot, graphId, selected, interactive, pd
       <g {...common}>
         {plot.type === "heatmap" && <Clipped clip={clip}><HeatmapG ll={ll} plot={plot} /></Clipped>}
         {plot.type === "contour" && <Clipped clip={clip}><ContourG ll={ll} plot={plot} /></Clipped>}
-        {plot.type === "bar" && <BarG ll={ll} plot={plot} interactive={interactive} clip={clip} />}
+        {plot.type === "bar" && <BarG ll={ll} plot={plot} interactive={interactive} clip={clip} part={errorBarsOnTop(ll) ? "bars" : undefined} />}
         {plot.type === "box" && <Clipped clip={clip}><BoxG ll={ll} plot={plot} /></Clipped>}
         {interactive && (plot.type === "heatmap" || plot.type === "contour") && <rect className="hit" x={f.xMm} y={f.yMm} width={f.wMm} height={f.hMm} fill={HIT} />}
         {selected && <HaloRect ll={ll} />}
@@ -586,7 +594,7 @@ const PlotG = memo(function PlotG({ ll, plot, graphId, selected, interactive, pd
     return (
       <g {...common}>
         <Clipped clip={clip}>
-          <g className="bars" fill={plot.histogram?.filled ? color : "none"} stroke={color} strokeWidth={lw}>
+          <g className="bars" fill={plot.histogram?.filled ? color : "none"} fillOpacity={histFillOpacity(plot)} stroke={color} strokeWidth={lw}>
             {bins.map((b, i) => {
               const x0 = xs.map(b.x0);
               const x1 = xs.map(b.x1);
@@ -1071,7 +1079,8 @@ const LegendG = memo(function LegendG({ ll, lg, graphId, selected, interactive, 
                 width={fmtMm(legend.symbolWidthMm)}
                 height={fmtMm(lg.rowH * 0.6)}
                 fill={p.type === "bar" && p.bar?.pattern && p.bar.pattern !== "none" ? `url(#${barPatternId(p.id, p.color)})` : p.color}
-                stroke={p.bar?.outline ? (p.bar.outlineColor ?? "#000000") : "none"}
+                fillOpacity={histFillOpacity(p)}
+                stroke={p.bar?.outline ? (p.bar.outlineColor ?? "#000000") : histFillOpacity(p) !== undefined ? p.color : "none"}
                 strokeWidth={ptToMm(p.bar?.outlineWidthPt ?? 0.5)}
               />
             )}

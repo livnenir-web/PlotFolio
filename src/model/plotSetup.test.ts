@@ -36,7 +36,12 @@ describe("error columns", () => {
     // two data columns followed by their errors
     const t = sheetOf(col("t", "X", [1, 2]), col("A", "Y", [1, 2]), col("B", "Y", [1, 2]), col("A error", "Y", [1, 2]), col("B error", "Y", [1, 2]));
     expect(yErrorColumnOf(t, 2, true)).toBe(t.columns[4].id);
-    expect(yErrorColumnOf(t, 1, true)).toBeNull(); // B stands between A and its errors: not guessed
+    // B stands between A and its errors, but "A error" names A: all the means first, then all their errors
+    expect(yErrorColumnOf(t, 1, true)).toBe(t.columns[3].id);
+    expect(defaultYColumns(t)).toEqual([t.columns[1].id, t.columns[2].id]);
+    // a bare "SD" after two data columns still belongs to the one before it only
+    const v = sheetOf(col("t", "X", [1, 2]), col("A", "Y", [1, 2]), col("B", "Y", [1, 2]), col("SD", "Y", [1, 2]));
+    expect(yErrorColumnOf(v, 1, true)).toBeNull();
     // an owner that is no column of the sheet: the column before it, as for a bare name
     const u = sheetOf(col("t", "X", [1, 2]), col("Signal", "Y", [1, 2]), col("Fit error", "Y", [1, 2]));
     expect(yErrorColumnOf(u, 1, true)).toBe(u.columns[2].id);

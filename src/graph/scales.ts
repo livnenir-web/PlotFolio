@@ -1,6 +1,10 @@
 import type { Axis } from "../model/types";
 import { isLogScale, linearMinorTicks, linearTicks, logBase, logNiceDomain, logTicks, niceDomain, niceStep } from "./ticks";
 import type { AxisScale as ScaleKind } from "../model/types";
+import { dateDomain, dateStepFor, dateTicks } from "../model/dates";
+
+/** A date axis without a typed step: its ticks stand on calendar steps (days, weeks, months, years). */
+const calendarTicks = (axis: Axis): boolean => axis.numberFormat === "date" && !isLogScale(axis.scale) && !(axis.majorStep && axis.majorStep > 0) && axis.majorMode !== "count";
 
 export interface ScaleSegment {
   from: number;
@@ -70,6 +74,13 @@ function rawDomain(axis: Axis, dataExtent: [number, number] | null): { from: num
     return { from, to, step: 1 };
   }
   const byCount = axis.majorMode === "count" && axis.majorCount && axis.majorCount >= 2 ? axis.majorCount : null;
+  if (calendarTicks(axis)) {
+    if (axis.auto && dataExtent) return dateDomain(dataExtent[0], dataExtent[1]);
+    if (!axis.auto) {
+      const to = axis.to === axis.from ? axis.from + 1 : axis.to;
+      return { from: axis.from, to, step: dateStepFor(Math.abs(to - axis.from)).days };
+    }
+  }
   if (axis.auto) {
     const d = niceDomain(dataExtent?.[0] ?? 0, dataExtent?.[1] ?? 10);
     return { from: d.from, to: d.to, step: byCount ? Math.abs(d.to - d.from) / (byCount - 1) : (axis.majorStep ?? d.step) };
@@ -237,8 +248,18 @@ export function buildScale(axis: Axis, range: [number, number], dataExtent: [num
 
   let major: number[] = [];
   let minor: number[] = [];
-  pieces.forEach((p) => {
-    if (isLogScale(p.scale)) {
+  const calendar = calendarTicks(axis);
+  pieces.forEach((p, i) => {
+    if (calendar && !isLogScale(p.scale)) {
+      // as many ticks as their labels have room for along this piece of the axis (six at most)
+      const seg = segments[i];
+      const len = Math.abs(seg.r1 - seg.r0);
+      let st = dateStepFor(Math.abs(p.to - p.from), Math.min(6, Math.max(2, len / 9)));
+      // times of day are longer labels ("Mar 1 12:00"): fewer of them
+      if (st.days < 1) st = dateStepFor(Math.abs(p.to - p.from), Math.min(6, Math.max(2, len / 13)));
+      seg.step = st.days;
+      major.push(...dateTicks(p.from, p.to, st));
+    } else if (isLogScale(p.scale)) {
       const lt = logTicks(p.from, p.to, logBase(p.scale), p.minor, p.logStep);
       major.push(...lt.major);
       minor.push(...lt.minor);

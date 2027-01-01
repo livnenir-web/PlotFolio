@@ -1,4 +1,5 @@
 import type { Axis } from "../model/types";
+import { formatDateTicks } from "../model/dates";
 
 /** A "nice" step (1, 2, 5 × 10^n) giving roughly `target` intervals over `span`. */
 export function niceStep(span: number, target = 5): number {
@@ -181,6 +182,7 @@ export function formatTick(v: number, axis: FormatAxis, step: number): string {
  * written with one, and zero is "0". Otherwise all are plain numbers with the decimals of the step.
  */
 export function formatTickLabels(ticks: TickToFormat[], axis: Pick<Axis, "numberFormat" | "decimals" | "thousands">): string[] {
+  if (axis.numberFormat === "date") return formatDateTicks(ticks.map((t) => t.value));
   const power = axis.numberFormat === "auto" && ticks.some(needsPower);
   return ticks.map((t) => {
     const s = formatOne(t, axis, power);

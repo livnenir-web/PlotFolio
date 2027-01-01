@@ -381,7 +381,11 @@ function BarPattern({ id, kind, color }: { id: string; kind: NonNullable<BarOpti
   );
 }
 
-export function BarG({ ll, plot, interactive, clip }: { ll: LayerLayout; plot: Plot; interactive: boolean; clip?: string }) {
+/** Stacked bars of several series: their error bars are drawn after all the bars, or the series above would cover the upper half of each. */
+export const errorBarsOnTop = (ll: LayerLayout): boolean => ll.barPlots.length > 1 && !!ll.barPlots[0]?.bar?.stacked && ll.barPlots.some((p) => p.errorBars.show);
+
+/** `part`: only the bars (with their labels) or only the error bars, for layers that draw the error bars last (`errorBarsOnTop`). */
+export function BarG({ ll, plot, interactive, clip, part }: { ll: LayerLayout; plot: Plot; interactive: boolean; clip?: string; part?: "bars" | "errors" }) {
   const d = ll.data.get(plot.id);
   const bar = plot.bar;
   if (!d || !bar) return null;
@@ -486,6 +490,12 @@ export function BarG({ ll, plot, interactive, clip }: { ll: LayerLayout; plot: P
   void interactive;
   // the legend swatch references the plot-color pattern too
   if (pattern) usedColors.add(plot.color);
+  const errorBars = errs.length > 0 && (
+    <g className="error-bars" stroke="#000000" strokeWidth={ptToMm(plot.errorBars.widthPt)} fill="none">
+      <path d={errs.join("")} />
+    </g>
+  );
+  if (part === "errors") return errorBars || null;
   return (
     <>
       <Clipped clip={clip}>
@@ -500,11 +510,7 @@ export function BarG({ ll, plot, interactive, clip }: { ll: LayerLayout; plot: P
           {rects}
         </g>
       </Clipped>
-      {errs.length > 0 && (
-        <g className="error-bars" stroke="#000000" strokeWidth={ptToMm(plot.errorBars.widthPt)} fill="none">
-          <path d={errs.join("")} />
-        </g>
-      )}
+      {part !== "bars" && errorBars}
       {labelNodes.length > 0 && <g className="data-labels">{labelNodes}</g>}
     </>
   );

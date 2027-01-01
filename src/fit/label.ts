@@ -319,11 +319,25 @@ export function peakLabelText(fit: FitSpec, n: number): string {
 
 /**
  * The labels over the peaks of a fit that ran again (inside a store update, on copies of the texts): each one that
- * was not edited by hand says the new center; those of peaks the fit no longer has go.
+ * was not edited by hand says the new center; those of peaks the fit no longer has go. With the fit as it was
+ * (`before`), a label tied to the data goes along with its peak: by as much as the center and the height moved, so
+ * it keeps the place the user gave it relative to the peak.
  */
-export function syncPeakLabels(layer: Layer, plot: Plot): void {
+export function syncPeakLabels(layer: Layer, plot: Plot, before?: FitSpec): void {
   const n = parsePeaksId(plot.fit?.functionId ?? "")?.n ?? 0;
   layer.texts = layer.texts.filter((t) => !(t.peakOf?.id === plot.id && t.text === t.peakOf.text && t.peakOf.n >= n));
+  if (before && plot.fit && before.functionId === plot.fit.functionId) {
+    for (const t of layer.texts) {
+      if (t.peakOf?.id !== plot.id || t.coord !== "data" || t.peakOf.n >= n) continue;
+      const k = 3 * t.peakOf.n;
+      const dx = plot.fit.params[k] - before.params[k];
+      const dy = plot.fit.params[k + 1] - before.params[k + 1];
+      // not for the rounding noise of a fit that came out the same
+      const real = (d: number, v: number) => Number.isFinite(d) && Math.abs(d) > 1e-6 * Math.abs(v);
+      if (real(dx, before.params[k])) t.xMm += dx;
+      if (real(dy, before.params[k + 1])) t.yMm += dy;
+    }
+  }
   for (const t of layer.texts) {
     if (t.peakOf?.id !== plot.id || t.text !== t.peakOf.text || t.peakOf.n >= n) continue;
     const text = peakLabelText(plot.fit!, t.peakOf.n);

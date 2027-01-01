@@ -37,7 +37,8 @@ const sameName = (c: Column, owner: string) => c.longName.trim().toLowerCase() =
 /**
  * The column that holds the Y errors of the column at `yIdx`: the nearest following column marked "Y error", before
  * the next data column. With `byName`, a following Y column named like errors (SD, SEM …) counts too; one that names
- * its owner ("Force error") goes to that column, never to another one that happens to stand before it.
+ * its owner ("Force error") goes to that column, never to another one that happens to stand before it, also when
+ * other data columns stand between the two.
  */
 export function yErrorColumnOf(sheet: Sheet, yIdx: number, byName = false): string | null {
   const me = sheet.columns[yIdx];
@@ -56,7 +57,14 @@ export function yErrorColumnOf(sheet: Sheet, yIdx: number, byName = false): stri
       first = c;
     }
   }
-  return first ? first.id : null;
+  if (first) return first.id;
+  // all the means first, then all their errors (Control, Treated, Control SD, Treated SD): an error column that names
+  // this column is its own wherever it stands
+  if (byName && me && !looksLikeErrorColumn(me)) {
+    const named = sheet.columns.find((c) => c !== me && c.designation === "Y" && looksLikeErrorColumn(c) && errorOwnerName(c) !== null && sameName(me, errorOwnerName(c)!));
+    if (named) return named.id;
+  }
+  return null;
 }
 
 /** With errors named after their columns: is this Y column the errors of an X column ("Length error" beside the X column "Length")? */

@@ -107,6 +107,12 @@ describe("peaks", () => {
     const layer = { texts: [label(0, "519.0"), label(1, "by hand", "561.0"), label(2, "600.0")] } as unknown as Layer;
     syncPeakLabels(layer, { id: "f", fit } as unknown as Plot);
     expect(layer.texts.map((t) => t.text)).toEqual(["520.0", "by hand"]);
+    // a refit that moves the peaks takes the labels tied to the data along, by what center and height moved
+    const moved = { ...fit, params: truth.map((v, i) => (i === 0 ? v + 10 : i === 1 ? v + 5 : v)) } as FitSpec;
+    const tied = { texts: [{ ...label(0, "520.0"), coord: "data", xMm: 521, yMm: 830 }, { ...label(1, "561.0"), xMm: 40, yMm: 12 }] } as unknown as Layer;
+    syncPeakLabels(tied, { id: "f", fit: moved } as unknown as Plot, fit);
+    expect([tied.texts[0].xMm, tied.texts[0].yMm]).toEqual([531, 835]);
+    expect([tied.texts[1].xMm, tied.texts[1].yMm]).toEqual([40, 12]); // a label in page mm stays
   });
 });
 

@@ -71,8 +71,10 @@ export function drawnRange(project: Project, graph: Graph, layerId: string, w: A
 }
 
 /** A round value near `v` for a line placed by pointing: three significant digits of the visible range. */
-export function roundAt(v: number, span: number): number {
+export function roundAt(v: number, span: number, log = false): number {
   if (!Number.isFinite(v)) return 0;
+  // on a log axis the range says nothing about the size of a value: two digits of the value itself
+  if (log) return Number(v.toPrecision(2));
   const step = Math.pow(10, Math.floor(Math.log10(Math.abs(span) || 1)) - 2);
   return Number((Math.round(v / step) * step).toPrecision(12));
 }

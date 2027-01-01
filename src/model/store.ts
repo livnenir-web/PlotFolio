@@ -20,7 +20,7 @@ import {
 } from "./defaults";
 import type { PlotSource, PlotType, Shape, ShapeKind } from "./types";
 import { defaultMatrixSource } from "../graph/matrix";
-import { startBinCount } from "../graph/data";
+import { comparableHistograms, startBinCount } from "../graph/data";
 import { recalculateSheet, remapFormulaReferences, sheetRowCount } from "../formula/engine";
 import { hasLinks, syncLinkedAxes } from "./linkedAxes";
 import { stepPlot, stepPlots, tidyGroups } from "./plotGroups";
@@ -31,6 +31,7 @@ import { remapGraphRefs, renewPlotIds } from "./figure";
 import { excludeRows, includeRows, type ExcludeResult } from "./exclude";
 import { CANVAS_MARGIN_MM, layoutGraph } from "../graph/layout";
 import { escapeMarkup } from "./markupEscape";
+import { isDateColumn } from "./dates";
 import { isTextColumn, sharedAxisTitle, textAxisTicks, xErrorColumnOf, yErrorColumnOf } from "./plotSetup";
 import { legendSpotAtCreation, makeRoomForNames, roomForCategoryNames, valueTitle } from "../graph/legendPlace";
 import { adoptSplitColumns, splitTable } from "./splitBy";
@@ -228,6 +229,8 @@ export interface PlotColumnsOptions {
   names?: Record<string, string>;
   /** axis titles (markup) for a layer that was empty, in place of those taken from the plotted columns */
   titles?: { x?: string; y?: string };
+  /** a date column as X is placed row by row, with the dates as tick labels, instead of on a date axis */
+  xByRow?: boolean;
 }
 
 function sheetOf(p: Project, id: string): Sheet {
@@ -1186,7 +1189,10 @@ export const useStore = create<AppState>()(
             const xCol = xColId ? sheet.columns.find((c) => c.id === xColId) : undefined;
             const xIdx = xCol ? sheet.columns.indexOf(xCol) : -1;
             // an X column of text (names, dates kept as text): the points stand at their rows and the axis shows the text
-            const textX = type !== "histogram" && !!xCol && isTextColumn(xCol);
+            // … unless it holds dates: those become a real date axis (points by elapsed time), in a layer that is empty
+            // or already has one, and unless the dialog asked for "by row"
+            const dateX = type !== "histogram" && !!xCol && isDateColumn(xCol) && !opts?.xByRow && (l.plots.length === 0 || l.axes.x.numberFormat === "date");
+            const textX = type !== "histogram" && !!xCol && isTextColumn(xCol) && !dateX;
             const xErrColId = type === "histogram" || textX ? null : xErrorColumnOf(sheet, xColId);
             wasEmpty = l.plots.length === 0;
             for (const yId of yColIds) {
@@ -1209,6 +1215,7 @@ export const useStore = create<AppState>()(
                   if (plot.histogram?.display === "cdf") Object.assign(l.legend, { xMm: Math.round(l.frame.wMm * 0.5), yMm: Math.round((l.frame.hMm - 2.5 - 3.4 * yColIds.length) * 2) / 2 });
                 } else {
                   if (xCol) l.axes.x.title = axisTitleFor(xCol, xIdx);
+                  if (dateX) l.axes.x.numberFormat = "date";
                   if (textX && xCol) {
                     l.axes.x.customTicks = textAxisTicks(xCol, l.frame.wMm, l.axes.x.tickLabelStyle.sizePt);
                     l.axes.x.customTicksMode = "replace";
@@ -1220,6 +1227,8 @@ export const useStore = create<AppState>()(
                 setTitles(l);
               }
             }
+            // several histograms made together can be compared: the same bins, see-through bars
+            if (type === "histogram" && wasEmpty) comparableHistograms(l.plots, yColIds.map((id) => sheet.columns.find((c) => c.id === id)?.values ?? []));
           });
           // a new layer's legend goes where it covers no data; later it follows only while the user has not moved it
           {

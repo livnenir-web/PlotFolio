@@ -5,7 +5,7 @@ import { useDialogs } from "../app/dialogs";
 import { useStore } from "../model/store";
 import { hasLinks } from "../model/linkedAxes";
 import { shownLayers } from "../model/figure";
-import { PANEL_LABEL_CHOICES, withPanels, type PanelLabels } from "./panels";
+import { PANEL_LABEL_CHOICES, panelLabelsOf, withPanels, type PanelLabels } from "./panels";
 
 /** Graph ▸ Panels…: make the figure a grid of panels, adding the empty ones that are missing, in one undo step. */
 export function PanelsDialog({ graphId }: { graphId: string }) {
@@ -15,7 +15,7 @@ export function PanelsDialog({ graphId }: { graphId: string }) {
   const [cols, setCols] = useState(Math.max(2, Math.min(4, Math.ceil(Math.sqrt(Math.max(have, 2))))));
   const [rows, setRows] = useState(Math.max(1, Math.ceil(Math.max(have, 2) / Math.max(2, Math.min(4, Math.ceil(Math.sqrt(Math.max(have, 2))))))));
   const [gap, setGap] = useState(graph?.layers.some(hasLinks) ? 2 : 4);
-  const [labels, setLabels] = useState<PanelLabels>("none");
+  const [labels, setLabels] = useState<PanelLabels>(graph ? panelLabelsOf(graph) : "none");
   // the figure's present state: running the dialog again keeps what is shared
   const [shareX, setShareX] = useState(!!graph?.layers.some((l) => l.axes.x.linkId));
   const [shareY, setShareY] = useState(!!graph?.layers.some((l) => l.axes.y.linkId));

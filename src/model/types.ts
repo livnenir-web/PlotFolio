@@ -56,7 +56,8 @@ export interface TextStyle {
 export type AxisScale = "linear" | "log" | "log2" | "ln";
 export type TickDirection = "out" | "in" | "none";
 /** auto; fixed decimals; scientific (m×10^e); exponent (1.5e3); engineering (SI prefixes k, M, m, µ …) */
-export type NumberFormat = "auto" | "fixed" | "scientific" | "exponent" | "engineering";
+/** "date": the axis values are days since 1970-01-01, with ticks on calendar steps written as dates (model/dates.ts). */
+export type NumberFormat = "auto" | "fixed" | "scientific" | "exponent" | "engineering" | "date";
 
 /** Scale settings of the axis segment that follows a break; a missing field inherits from the axis. */
 export interface SegmentScale {
@@ -405,6 +406,13 @@ export interface HistogramOptions {
    * (the number of values when normalization is "count"). Exact, so the bin settings do not apply. Missing = "bars".
    */
   display?: "bars" | "cdf";
+  /**
+   * Same bins for all: the histograms of a layer that carry this share one automatic range (the combined range of
+   * their data), so with the same bin settings their bins have the same edges and their heights can be compared.
+   */
+  sharedBins?: boolean;
+  /** Opacity of the bar fill, 0 … 1 (missing = opaque): see-through bars show the histograms behind them. */
+  fillOpacity?: number;
 }
 
 export interface FitSpec {
@@ -646,7 +654,7 @@ export interface TextItem {
   fitText?: string;
   /**
    * Label over one peak of a fit: the fit curve's plot, which peak (0-based), and the text last written. Its text
-   * follows the fit while it was not edited by hand; its place is the user's.
+   * follows the fit while it was not edited by hand; its place is the user's, and moves along with its peak when a refit moves the peak.
    */
   peakOf?: { id: string; n: number; text: string };
 }

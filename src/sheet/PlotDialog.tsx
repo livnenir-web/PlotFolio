@@ -13,6 +13,7 @@ import { PlotKindIcon } from "./PlotKindIcon";
 import { LONG_RECORDING_ROWS, previewGraph, previewSample, sheetRows } from "./plotPreview";
 import { layoutGraph } from "../graph/layout";
 import { GraphSvg } from "../graph/render/GraphSvg";
+import { isDateColumn } from "../model/dates";
 import { defaultYColumns, groupColumns, hasNumbers, inSheetOrder, isTextColumn, yErrorColumnOf } from "../model/plotSetup";
 import { hasRepeatedX, splitCandidates, splitDefaults, splitTable, splitValues } from "../model/splitBy";
 import { splitTitles } from "../model/store";
@@ -107,6 +108,7 @@ export function PlotDialog({ sheetId }: { sheetId: string }) {
   }, [sheet, xyKind, yIds.join(",")]);
   // "auto": two quantities with units go on two axes; the user sees it in the preview and can choose otherwise
   const [rightChoice, setRightChoice] = useState<string | null>(null);
+  const [xByRow, setXByRow] = useState(false);
   const unitKey = (g: { units: string }) => "u:" + g.units;
   const rightUnits = unitGroups.length < 2 ? "" : rightChoice !== null && (rightChoice === "" || unitGroups.slice(1).some((g) => unitKey(g) === rightChoice)) ? rightChoice : unitGroups.length === 2 && unitGroups.every((g) => g.units) ? unitKey(unitGroups[1]) : "";
   const rightAxis = unitGroups.length >= 2 && rightUnits !== "" ? (unitGroups.find((g, i) => i > 0 && unitKey(g) === rightUnits)?.ids ?? []) : [];
@@ -155,14 +157,14 @@ export function PlotDialog({ sheetId }: { sheetId: string }) {
         return g ? layoutGraph(split.project, g) : null;
       }
       const from = sample && !isMatrixType(kind.type) ? sample : { project, sheet };
-      const g = previewGraph(from.project, from.sheet, { kind, yIds, xId: xId || null, zId: zId || null, matrixMode: layoutMode, yErr, rightAxis });
+      const g = previewGraph(from.project, from.sheet, { kind, yIds, xId: xId || null, zId: zId || null, matrixMode: layoutMode, yErr, rightAxis, xByRow });
       return g ? layoutGraph(from.project, g) : null;
     } catch {
       return null;
     }
     // yErr is rebuilt on every render: its text stands in for it
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project, sheet, sample, kind, yIds, xId, zId, layoutMode, yErrKey, splitOn, split, rightKey]);
+  }, [project, sheet, sample, kind, yIds, xId, zId, layoutMode, yErrKey, splitOn, split, rightKey, xByRow]);
 
   if (!sheet) return null;
   const matrix = isMatrixType(type);
@@ -189,7 +191,7 @@ export function PlotDialog({ sheetId }: { sheetId: string }) {
         const src: PlotSource = { sheetId, xColId: xId || null, yColId: yIds[0] ?? "", zColId: zId || null };
         if (matrix) src.matrix = { ...defaultMatrixSource(sheet), mode: layoutMode, zColId: zId || null };
         useStore.getState().addPlot(graphId, lid, type, src, undefined, kind.apply);
-      } else st.plotColumns(sheetId, yIds, noXy ? null : xId || null, t, type, kind.apply, yErr || rightAxis.length ? { yErr, rightAxis } : undefined);
+      } else st.plotColumns(sheetId, yIds, noXy ? null : xId || null, t, type, kind.apply, yErr || rightAxis.length || xByRow ? { yErr, rightAxis, xByRow } : undefined);
     });
     close();
   };
@@ -202,7 +204,8 @@ export function PlotDialog({ sheetId }: { sheetId: string }) {
   const colOpts = sheet.columns.map((c, i) => ({ value: c.id, label: colLabel(i) }));
   const numeric = new Set(sheet.columns.filter(hasNumbers).map((c) => c.id));
   const xCol = sheet.columns.find((c) => c.id === xId);
-  const textXNote = (type === "scatter" || type === "line" || type === "lineScatter") && xCol && isTextColumn(xCol) ? "The X column holds text: the points are placed row by row, with the text as tick labels." : "";
+  const dateX = xyKind && !!xCol && isDateColumn(xCol);
+  const textXNote = xyKind && xCol && isTextColumn(xCol) && !(dateX && !xByRow) ? "The X column holds text: the points are placed row by row, with the text as tick labels." : "";
 
   return (
     <Dialog
@@ -331,6 +334,18 @@ export function PlotDialog({ sheetId }: { sheetId: string }) {
               ...unitGroups.slice(1).map((g) => ({ value: unitKey(g), label: `${g.ids.map((id) => sheet.columns.find((c) => c.id === id)?.longName || "column").join(", ")}${g.units ? ` (${g.units})` : ""}` })),
             ]}
             onChange={setRightChoice}
+          />
+        </Row>
+      )}
+      {dateX && (
+        <Row label="Dates" title="The X column holds dates. By date: each point stands at its date, so measurements taken days or months apart keep their distance, and fits run in days. By row: the points are evenly spaced, with the dates as tick labels.">
+          <SelectField
+            value={xByRow ? "row" : "date"}
+            options={[
+              { value: "date", label: "By date" },
+              { value: "row", label: "By row, evenly spaced" },
+            ]}
+            onChange={(v) => setXByRow(v === "row")}
           />
         </Row>
       )}

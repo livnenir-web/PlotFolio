@@ -1,6 +1,6 @@
 import type { Axis, Graph, Layer, Legend, Plot, Project, RevealEffect, Shape, TextStyle } from "../model/types";
 import { buildScale, type AxisScale } from "./scales";
-import { DEFAULT_HISTOGRAM, extent, getPlotData, getScatter3dData, histogramBins, pointOfRow, type Bin, type XYData } from "./data";
+import { extent, getPlotData, getScatter3dData, plotBins, pointOfRow, type Bin, type XYData } from "./data";
 import { decimalsForStep, formatTickLabels, isLogScale, niceStep, valueDecimals, type TickToFormat } from "./ticks";
 import { escapeMarkup } from "../model/markupEscape";
 import { isExcludedPlot } from "../model/exclude";
@@ -225,6 +225,15 @@ export function plotAxisExtent(layer: Layer, which: "x" | "y" | "y2" | "z", ctx:
     }
   }
   return [lo, hi];
+}
+
+/** Is the value on the axis as it is drawn: inside its range and not in a gap (nor at 0 or below on a log part)? */
+function onScale(scale: AxisScale, v: number): boolean {
+  if (!Number.isFinite(v) || scale.map(v) === null) return false;
+  const lo = Math.min(scale.from, scale.to);
+  const hi = Math.max(scale.from, scale.to);
+  const tol = (hi - lo) * 1e-9;
+  return v >= lo - tol && v <= hi + tol;
 }
 
 /** Reference lines (`shape.span`) count towards the automatic range of their axis, so the line is inside the frame. */
@@ -867,7 +876,7 @@ function collectData(project: Project, layer: Layer) {
       const e = extent(d.colorVals);
       if (e) colors.set(p.id, makeColorMapper(p.colormap, e[0], e[1]));
     }
-    if (p.type === "histogram") bins.set(p.id, histogramBins(d.y, p.histogram ?? DEFAULT_HISTOGRAM));
+    if (p.type === "histogram") bins.set(p.id, plotBins(project, p, layer.plots));
     if (p.type === "box") {
       const st = boxStats(d.y, p.box?.whisker ?? "iqr");
       if (st) boxes.set(p.id, st);
@@ -1007,7 +1016,11 @@ function computeLayerLayout(project: Project, stored: Layer): LayerLayout {
   const toDataFn = (mx: number, my: number) => ({ x: xScale.invert(mx), y: yScale.invert(my) });
   const shapeMm = new Map<string, { x1: number; y1: number; x2: number; y2: number }>();
   const shapePointsMm = new Map<string, { x: number; y: number }[]>();
-  for (const sh of layer.shapes ?? []) {
+  // A reference line whose value the axis does not show now (zoomed past it, inside a break, 0 on a log axis) is not
+  // drawn, like data outside the range; the stored shape stays and comes back with its value (`drawn` is then a copy).
+  const offAxis = (sh: Shape) => !!sh.span && sh.coord === "data" && !onScale(sh.span === "h" ? yScale : xScale, sh.span === "h" ? sh.y1 : sh.x1);
+  const drawn: Layer = layer.shapes?.some(offAxis) ? { ...layer, shapes: layer.shapes.filter((sh) => !offAxis(sh)) } : layer;
+  for (const sh of drawn.shapes ?? []) {
     if (sh.points) {
       const pts = sh.points.map((p) => (sh.coord === "data" ? toMmFn(p.x, p.y) : { x: p.x, y: p.y }));
       shapePointsMm.set(sh.id, pts);
@@ -1044,13 +1057,13 @@ function computeLayerLayout(project: Project, stored: Layer): LayerLayout {
     const p = textMm.get(t.id)!;
     boxesB.push(textItemBBox({ ...t, xMm: p.x, yMm: p.y }));
   }
-  for (const sh of layer.shapes ?? []) {
+  for (const sh of drawn.shapes ?? []) {
     const m = shapeMm.get(sh.id)!;
     // a bracket's ticks and label reach beyond its two end points
     const pad = sh.kind === "bracket" ? Math.max(sh.headSizeMm, sh.label ? bracketLabelMm(sh) : 0) : sh.span && sh.label ? bracketLabelMm(sh) : 0;
     boxesB.push({ x0: Math.min(m.x1, m.x2) - pad, y0: Math.min(m.y1, m.y2) - pad, x1: Math.max(m.x1, m.x2) + pad, y1: Math.max(m.y1, m.y2) + pad });
   }
-  return { layer, x, y, y2, data, bins, matrices, colors, boxes, categories, barPlots, horizontalBars, palette: project.defaults.colors, legend, excluded, colorScale, is3d, projector, zScale, shapeMm, shapePointsMm, textMm, toData: toDataFn, toMm: toMmFn, bbox: unionBBox(boxesB) };
+  return { layer: drawn, x, y, y2, data, bins, matrices, colors, boxes, categories, barPlots, horizontalBars, palette: project.defaults.colors, legend, excluded, colorScale, is3d, projector, zScale, shapeMm, shapePointsMm, textMm, toData: toDataFn, toMm: toMmFn, bbox: unionBBox(boxesB) };
 }
 
 /**

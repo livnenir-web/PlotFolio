@@ -1,5 +1,6 @@
 import type { Column, HistogramOptions, Plot, Project, Sheet } from "../model/types";
 import { ecdf } from "../analysis/compare";
+import { isDateColumn, parseDate } from "../model/dates";
 
 export interface XYData {
   x: number[];
@@ -18,6 +19,9 @@ function col(sheet: Sheet | undefined, id: string | null | undefined): Column | 
 }
 
 const num = (v: unknown): number => (typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v)) ? Number(v) : NaN);
+
+/** Reads the cells of an X column: numbers, or for a column of dates kept as text the days since 1970-01-01. */
+const xReader = (xc: Column | undefined): ((v: unknown) => number) => (isDateColumn(xc) ? (v) => parseDate(v) ?? NaN : num);
 
 // Caches. Immer keeps the identity of untouched objects, so a plot's source (and the sheet columns it
 // points at) only change identity when they really change. Everything derived from them is cached on
@@ -69,9 +73,10 @@ function computePlotData(sheet: Sheet | undefined, yc?: Column, xc?: Column, yec
   const xErr: number[] = [];
   const labels: (string | number | null)[] = [];
   const colorVals: number[] = [];
+  const xnum = xReader(xc);
   for (let i = 0; i < n; i++) {
     const yv = num(yc.values[i]);
-    const xv = xc ? num(xc.values[i]) : i + 1;
+    const xv = xc ? xnum(xc.values[i]) : i + 1;
     if (!Number.isFinite(xv) || !Number.isFinite(yv)) continue;
     x.push(xv);
     y.push(yv);
@@ -94,7 +99,8 @@ export function plotRowIndices(project: Project, plot: Plot): number[] {
   if (!yc) return [];
   const n = Math.max(yc.values.length, xc?.values.length ?? 0);
   const rows: number[] = [];
-  for (let i = 0; i < n; i++) if (Number.isFinite(num(yc.values[i])) && (!xc || Number.isFinite(num(xc.values[i])))) rows.push(i);
+  const xnum = xReader(xc);
+  for (let i = 0; i < n; i++) if (Number.isFinite(num(yc.values[i])) && (!xc || Number.isFinite(xnum(xc.values[i])))) rows.push(i);
   return rows;
 }
 
@@ -106,8 +112,9 @@ export function getCurveWithGaps(project: Project, plot: Plot): { x: number[]; y
   if (plot.type === "fitCurve" || !yc || !xc) return getPlotData(project, plot);
   const x: number[] = [];
   const y: number[] = [];
+  const xnum = xReader(xc);
   xc.values.forEach((v, i) => {
-    const xv = num(v);
+    const xv = xnum(v);
     if (!Number.isFinite(xv)) return;
     x.push(xv);
     y.push(num(yc.values[i]));
@@ -176,20 +183,53 @@ export interface Bin {
   value: number;
 }
 
-const binCache = new WeakMap<number[], Map<HistogramOptions, Bin[]>>();
+const binCache = new WeakMap<number[], Map<HistogramOptions, { lo?: number; hi?: number; bins: Bin[] }>>();
 
-/** Histogram bins for the values. Cached per (values array, options object) identity. */
-export function histogramBins(values: number[], opts: HistogramOptions): Bin[] {
+/**
+ * Histogram bins for the values. `shared`: the range an automatic range takes in place of the values' own (the
+ * combined range of the histograms that share their bins, `sharedBinRange`). Cached per (values array, options object)
+ * identity and that range.
+ */
+export function histogramBins(values: number[], opts: HistogramOptions, shared?: [number, number] | null): Bin[] {
   let byOpts = binCache.get(values);
   const hit = byOpts?.get(opts);
-  if (hit) return hit;
-  const r = computeBins(values, opts);
+  if (hit && hit.lo === shared?.[0] && hit.hi === shared?.[1]) return hit.bins;
+  const r = computeBins(values, opts, shared ?? null);
   if (!byOpts) binCache.set(values, (byOpts = new Map()));
-  byOpts.set(opts, r);
+  byOpts.set(opts, { lo: shared?.[0], hi: shared?.[1], bins: r });
   return r;
 }
 
-function computeBins(values: number[], opts: HistogramOptions): Bin[] {
+/** Does this plot take part in "Same bins for all"? (bars only: a cumulative curve has no bins) */
+export const sharesBins = (p: Plot): boolean => p.type === "histogram" && !!p.histogram?.sharedBins && p.histogram.display !== "cdf";
+
+/** The combined range of the data of a layer's histograms that share their bins; null when fewer than two do. */
+export function sharedBinRange(project: Project, plots: Plot[]): [number, number] | null {
+  const sharing = plots.filter(sharesBins);
+  if (sharing.length < 2) return null;
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const p of sharing) {
+    const e = extent(getPlotData(project, p).y);
+    if (!e) continue;
+    if (e[0] < lo) lo = e[0];
+    if (e[1] > hi) hi = e[1];
+  }
+  return lo <= hi ? [lo, hi] : null;
+}
+
+/** The bins a histogram plot is drawn with, its layer's shared range included. */
+export function plotBins(project: Project, plot: Plot, layerPlots?: Plot[]): Bin[] {
+  const opts = plot.histogram ?? DEFAULT_HISTOGRAM;
+  let shared: [number, number] | null = null;
+  if (sharesBins(plot)) {
+    const plots = layerPlots ?? project.graphs.flatMap((g) => g.layers).find((l) => l.plots.some((p) => p.id === plot.id))?.plots;
+    if (plots) shared = sharedBinRange(project, plots);
+  }
+  return histogramBins(getPlotData(project, plot).y, opts, shared);
+}
+
+function computeBins(values: number[], opts: HistogramOptions, shared: [number, number] | null = null): Bin[] {
   if (opts.display === "cdf") {
     // one step per distinct value: from x0 the curve stays at `value` until x1, the next distinct value
     const e = ecdf(values);
@@ -197,7 +237,7 @@ function computeBins(values: number[], opts: HistogramOptions): Bin[] {
   }
   const v = values.filter((x) => Number.isFinite(x));
   if (!v.length) return [];
-  const ext = extent(v)!;
+  const ext = shared ?? extent(v)!;
   let lo = opts.rangeAuto ? ext[0] : opts.from;
   let hi = opts.rangeAuto ? ext[1] : opts.to;
   if (hi <= lo) hi = lo + 1;
@@ -247,6 +287,33 @@ export function defaultHistogramOptions(): HistogramOptions {
 }
 /** Shared default options object, so layouts of plots without explicit options hit the bin cache. */
 export const DEFAULT_HISTOGRAM: HistogramOptions = Object.freeze(defaultHistogramOptions()) as HistogramOptions;
+
+/**
+ * Several histograms made together in one layer start so that they can be compared: the same bins (one count, from
+ * all their values; one range) and see-through bars. Ordinary settings afterwards. Cumulative curves are left alone.
+ */
+export function comparableHistograms(plots: Plot[], columns: (readonly unknown[])[]): void {
+  const hs = plots.filter((p) => p.type === "histogram" && p.histogram && p.histogram.display !== "cdf");
+  if (hs.length < 2) return;
+  // the bin width a typical one of them would get alone, carried over the range of all of them (a few far values
+  // must not cut the bins into slivers: at most twice the bins the finest of them would get alone)
+  const widths: number[] = [];
+  let most = 1;
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const c of columns) {
+    const e = extent(c.map(num));
+    if (!e) continue;
+    lo = Math.min(lo, e[0]);
+    hi = Math.max(hi, e[1]);
+    most = Math.max(most, startBinCount(c));
+    if (e[1] > e[0]) widths.push((e[1] - e[0]) / startBinCount(c));
+  }
+  widths.sort((a, b) => a - b);
+  const width = widths[Math.floor((widths.length - 1) / 2)];
+  const count = width > 0 && hi > lo ? Math.min(100, 2 * most, Math.max(1, Math.ceil((hi - lo) / width - 1e-9))) : 10;
+  for (const p of hs) Object.assign(p.histogram!, { sharedBins: true, fillOpacity: 0.5, binMode: "count", binCount: count });
+}
 
 /** Numeric extent of an array, ignoring non-finite values. */
 export function extent(values: number[], positiveOnly = false): [number, number] | null {

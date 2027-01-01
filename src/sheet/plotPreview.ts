@@ -6,8 +6,9 @@ import { axisTitleFor, columnPlotName, titleOfColumns } from "../model/store";
 import { escapeMarkup } from "../model/markupEscape";
 import type { Graph, PlotSource, Project, Sheet } from "../model/types";
 import { defaultMatrixSource } from "../graph/matrix";
-import { startBinCount } from "../graph/data";
+import { comparableHistograms, startBinCount } from "../graph/data";
 import type { PlotKind } from "../graph/plotKinds";
+import { isDateColumn } from "../model/dates";
 import { isTextColumn, sharedAxisTitle, textAxisTicks, xErrorColumnOf, yErrorColumnOf } from "../model/plotSetup";
 import { legendSpotAtCreation, makeRoomForNames, roomForCategoryNames, valueTitle } from "../graph/legendPlace";
 import type { Column } from "../model/types";
@@ -26,6 +27,8 @@ export interface PlotChoice {
   titles?: { x?: string; y?: string };
   /** Y columns drawn against a right Y axis */
   rightAxis?: string[];
+  /** a date column as X is placed row by row (as text) instead of on a date axis */
+  xByRow?: boolean;
 }
 
 export function previewGraph(project: Project, sheet: Sheet, c: PlotChoice): Graph | null {
@@ -45,7 +48,8 @@ export function previewGraph(project: Project, sheet: Sheet, c: PlotChoice): Gra
   if ((type === "scatter3d" || (isMatrix && c.matrixMode === "xyz")) && (!c.zId || !ys.length)) return null;
   const xy = type === "scatter" || type === "line" || type === "lineScatter";
   const xc = col(c.xId);
-  const textX = xy && !!xc && isTextColumn(xc);
+  const dateX = xy && !!xc && isDateColumn(xc) && !c.xByRow;
+  const textX = xy && !!xc && isTextColumn(xc) && !dateX;
   const right = new Set(xy ? (c.rightAxis ?? []).filter((id) => ys.includes(id)) : []);
   if (right.size === ys.length) right.clear();
   if (right.size) l.axes.y2 = newAxis(d, "y2", titleOfColumns(sheet, sheet.columns.filter((x) => right.has(x.id))) ?? "");
@@ -67,6 +71,7 @@ export function previewGraph(project: Project, sheet: Sheet, c: PlotChoice): Gra
     l.plots.push(plot);
     l.nextColorIndex++;
   }
+  if (type === "histogram") comparableHistograms(l.plots, ys.map((id) => col(id)?.values ?? []));
   const first = l.plots[0];
   if (type === "surface3d" || type === "scatter3d") {
     make3D(d, l);
@@ -91,6 +96,7 @@ export function previewGraph(project: Project, sheet: Sheet, c: PlotChoice): Gra
     l.axes.x.title = title(c.xId);
     const leftIds = ys.filter((id) => !right.has(id));
     l.axes.y.title = (xy || type === "bar" ? sharedAxisTitle(leftIds.map((id) => col(id)).filter((x): x is Column => !!x)) : null) ?? (type === "bar" && ys.length > 1 ? "Value" : title(leftIds[0] ?? ys[0]));
+    if (dateX) l.axes.x.numberFormat = "date";
     if (textX && xc) {
       l.axes.x.customTicks = textAxisTicks(xc, l.frame.wMm, l.axes.x.tickLabelStyle.sizePt);
       l.axes.x.customTicksMode = "replace";

@@ -5,15 +5,16 @@ import type { Axis, BandConnect, DataLabels, Graph, Layer, LineConnect, LineStyl
 import { CheckField, ColorField, FontFields, Group, InTab, InspectorPanel, NumberField, OpacityField, PanelTabs, RangeInput, Row, Segmented, SelectField, TextField } from "../../ui/Fields";
 import { Icon } from "../../ui/Icon";
 import { reorderRow } from "../../ui/reorder";
-import { axisLookOf, layoutGraph, layoutLayer, CANVAS_MARGIN_MM, type LayerLayout } from "../layout";
+import { axisLookOf, layoutGraph, layoutLayer, type LayerLayout } from "../layout";
 import { useMemo, useRef, useState } from "react";
 import { SYMBOL_LIST, markupToPlain } from "../textMarkup";
-import { defaultHistogramOptions } from "../data";
+import { defaultHistogramOptions, sharesBins } from "../data";
 import { shapeSmoothing } from "../paths";
 import { StoredFitLabelFields } from "../../fit/FitLabelFields";
 import { useDialogs } from "../../app/dialogs";
 import { validateFunction } from "../functionPlot";
 import { isLogScale } from "../ticks";
+import { formatDate, parseDate } from "../../model/dates";
 import type { CoordMode, LineEnd, Shape, TextStyle } from "../../model/types";
 import { lineEndOf } from "../paths";
 
@@ -43,7 +44,7 @@ import { limitsForScale, switchAxisScale } from "../axisEdits";
 import { formatCustomTicks, parseCustomTicks } from "../customTicks";
 import { PALETTES, paletteIdOf } from "../../model/palettes";
 import { groupMembers, groupOf } from "../../model/plotGroups";
-import { movePanel, withUnlinked } from "../panels";
+import { fitCanvasToContent, withUnlinked } from "../panels";
 import { PlotGroupSection, PlotList } from "./PlotGroups";
 import { keyHint } from "../../app/shortcuts";
 import { ALT_KEY, formatKeys, MOD_KEY } from "../../app/menuModel";
@@ -212,16 +213,7 @@ function CanvasInspector({ graph }: { graph: Graph }) {
           <button
             className="btn small"
             onClick={() =>
-              update((g) => {
-                // what stands out over the left or top edge (a long title) comes onto the page: everything moves together
-                const c = layout.content;
-                const dx = c.x0 < 0 ? CANVAS_MARGIN_MM - c.x0 : 0;
-                const dy = c.y0 < 0 ? CANVAS_MARGIN_MM - c.y0 : 0;
-                for (const l of g.layers) movePanel(l, dx, dy);
-                g.canvas.widthMm = Math.ceil((c.x1 + dx + CANVAS_MARGIN_MM) * 2) / 2;
-                g.canvas.heightMm = Math.ceil((c.y1 + dy + CANVAS_MARGIN_MM) * 2) / 2;
-                g.canvas.autoHeight = false;
-              })
+              update((g) => fitCanvasToContent(g, layout.content))
             }
           >
             Fit canvas to content
@@ -549,6 +541,15 @@ function AxisInspector({ graph, layer, which }: { graph: Graph; layer: Layer; wh
       if (isLogScale(a.scale) && !(v > 0)) return;
       a[end] = v;
     });
+  /** A limit of a date axis, typed as a date; an automatic range becomes a fixed one that starts from what is drawn. */
+  const setDateLimit = (end: "from" | "to", text: string) => {
+    const d = parseDate(text);
+    if (d === null) return;
+    upd((a) => {
+      if (a.auto) Object.assign(a, { auto: false, from: eff.from, to: eff.to });
+      a[end] = d;
+    });
+  };
   // edits apply to every selected axis (any layer) in one undo step
   const upd = (fn: (a: Axis) => void) =>
     others.length === 0
@@ -675,10 +676,20 @@ function AxisInspector({ graph, layer, which }: { graph: Graph; layer: Layer; wh
             }}
           />
         </Row>
-        <Row label="From · To" title={isLogScale(axis.scale) ? "A logarithmic axis needs limits above 0" : undefined}>
-          <NumberField value={axis.auto ? eff.from : axis.from} placeholder="from" disabled={axis.auto} onCommit={(v) => setLimit("from", v)} />
-          <NumberField value={axis.auto ? eff.to : axis.to} placeholder="to" disabled={axis.auto} onCommit={(v) => setLimit("to", v)} />
-        </Row>
+        {axis.numberFormat === "date" && !isLogScale(axis.scale) ? (
+          <>
+            {(["from", "to"] as const).map((end) => (
+              <Row key={end} label={end === "from" ? "From" : "To"} title="An end of the date axis, written year first: 2026-01-05, or with a time of day, 2026-01-05 08:30. Typing a date fixes the range.">
+                <TextField value={formatDate(axis.auto ? eff[end] : axis[end])} placeholder="2026-01-05" onCommit={(t) => setDateLimit(end, t)} />
+              </Row>
+            ))}
+          </>
+        ) : (
+          <Row label="From · To" title={isLogScale(axis.scale) ? "A logarithmic axis needs limits above 0" : undefined}>
+            <NumberField value={axis.auto ? eff.from : axis.from} placeholder="from" disabled={axis.auto} onCommit={(v) => setLimit("from", v)} />
+            <NumberField value={axis.auto ? eff.to : axis.to} placeholder="to" disabled={axis.auto} onCommit={(v) => setLimit("to", v)} />
+          </Row>
+        )}
         <Row label="">
           <CheckField label="Reversed (high values first)" checked={!!axis.reversed} onChange={(v) => upd((a) => void (a.reversed = v || undefined))} />
         </Row>
@@ -694,7 +705,7 @@ function AxisInspector({ graph, layer, which }: { graph: Graph; layer: Layer; wh
         </Row>
         {(axis.majorMode ?? "step") === "step" ? (
           <Row label="Major step" title={isLogScale(axis.scale) ? "On a log axis the step counts powers of the base: 2 puts a label at every second power (1, 100, 10⁴ …). Empty = every power." : undefined}>
-            <NumberField value={axis.majorStep} placeholder={isLogScale(axis.scale) ? "every power" : `auto (${Number(eff.step.toPrecision(6))})`} allowEmpty onCommit={(v) => upd((a) => void (a.majorStep = v !== null && v > 0 ? v : null))} />
+            <NumberField value={axis.majorStep} placeholder={isLogScale(axis.scale) ? "every power" : axis.numberFormat === "date" ? "auto, or days" : `auto (${Number(eff.step.toPrecision(6))})`} allowEmpty onCommit={(v) => upd((a) => void (a.majorStep = v !== null && v > 0 ? v : null))} />
             <button className="btn small" disabled={axis.majorStep === null} onClick={() => upd((a) => void (a.majorStep = null))}>
               Auto
             </button>
@@ -717,7 +728,7 @@ function AxisInspector({ graph, layer, which }: { graph: Graph; layer: Layer; wh
         )}
       </Group>
       <Group title="Tick labels" tab="labels">
-        <Row label="Number format">
+        <Row label="Number format" title={axis.numberFormat === "date" ? "Date: the axis counts days since 1970-01-01 (a date column used as X is read that way) and writes its ticks as dates on calendar steps. A typed major step is in days." : undefined}>
           <SelectField<NumberFormat>
             value={axis.numberFormat}
             options={[
@@ -726,10 +737,11 @@ function AxisInspector({ graph, layer, which }: { graph: Graph; layer: Layer; wh
               { value: "scientific", label: "Scientific (×10ⁿ)" },
               { value: "exponent", label: "Exponent (1e3)" },
               { value: "engineering", label: "Engineering (k, M, µ)" },
+              { value: "date", label: "Date" },
             ]}
             onChange={(v) => upd((a) => void (a.numberFormat = v))}
           />
-          <NumberField value={axis.decimals} step={1} min={0} max={10} disabled={axis.numberFormat === "auto"} onCommit={(v) => upd((a) => void (a.decimals = Math.round(v)))} style={{ width: 50 }} />
+          <NumberField value={axis.decimals} step={1} min={0} max={10} disabled={axis.numberFormat === "auto" || axis.numberFormat === "date"} onCommit={(v) => upd((a) => void (a.decimals = Math.round(v)))} style={{ width: 50 }} />
         </Row>
         <Row label="">
           <CheckField label="Show tick labels" checked={axis.showTickLabels} onChange={(v) => upd((a) => void (a.showTickLabels = v))} />
@@ -1437,12 +1449,22 @@ function HistogramFields({ graph, layer, plot, upd }: { graph: Graph; layer: Lay
   const sheets = useStore((s) => s.project.sheets);
   // the range the bins cover now, shown while the range is automatic
   const shown = useMemo(() => (h.rangeAuto ? binRangeOf(graph.id, plot.id) : null), [h.rangeAuto, sheets, layer, graph.id, plot.id]);
-  const u = (fn: (o: NonNullable<Plot["histogram"]>) => void) =>
+  // the histograms of the layer that share their bins with this one (itself included), when it shares them
+  const sharing = h.sharedBins ? layer.plots.filter(sharesBins) : [];
+  const others = layer.plots.filter((p) => p.type === "histogram" && p.histogram?.display !== "cdf" && p.id !== plot.id);
+  const u = (fn: (o: NonNullable<Plot["histogram"]>) => void, bins = false) =>
     oneUndoStep(() => {
       upd((p) => {
         if (!p.histogram) p.histogram = defaultHistogramOptions();
         fn(p.histogram);
       });
+      // a bin setting of histograms that share their bins is set on all of them
+      if (bins && sharing.length > 1) {
+        const ids = new Set(sharing.map((p) => p.id));
+        useStore.getState().updateGraph(graph.id, (g) => {
+          for (const p of g.layers.find((l) => l.id === layer.id)?.plots ?? []) if (ids.has(p.id) && p.histogram) fn(p.histogram);
+        });
+      }
       // "Count" on the axis follows what the bars now show, unless the user gave the axis a title of their own
       useStore.getState().updateGraph(graph.id, (g) => {
         for (const l of g.layers) for (const p of l.plots) if (p.type === "histogram") syncHistogramTitle(l, p);
@@ -1477,15 +1499,37 @@ function HistogramFields({ graph, layer, plot, upd }: { graph: Graph; layer: Lay
     <Group id="bins" title="Bins">
       {showAs}
       <Row label="Bin by">
-        <Segmented value={h.binMode} options={[{ value: "count", label: "Count" }, { value: "width", label: "Width" }]} onChange={(v) => u((o) => void (o.binMode = v))} />
+        <Segmented value={h.binMode} options={[{ value: "count", label: "Count" }, { value: "width", label: "Width" }]} onChange={(v) => u((o) => void (o.binMode = v), true)} />
       </Row>
       {h.binMode === "count" ? (
         <Row label="Bins">
-          <NumberField value={h.binCount} step={1} min={1} onCommit={(v) => u((o) => void (o.binCount = Math.round(v)))} style={{ width: 70 }} />
+          <NumberField value={h.binCount} step={1} min={1} onCommit={(v) => u((o) => void (o.binCount = Math.round(v)), true)} style={{ width: 70 }} />
         </Row>
       ) : (
         <Row label="Bin width">
-          <NumberField value={h.binWidth} min={0} onCommit={(v) => u((o) => void (o.binWidth = v))} style={{ width: 70 }} />
+          <NumberField value={h.binWidth} min={0} onCommit={(v) => u((o) => void (o.binWidth = v), true)} style={{ width: 70 }} />
+        </Row>
+      )}
+      {(others.length > 0 || h.sharedBins) && (
+        <Row label="" title="The histograms of this panel get the same bins: one range (that of all their data together) and the bin settings of this one, so their heights can be compared. Untick to give this histogram bins of its own.">
+          <CheckField
+            label="Same bins for all"
+            checked={!!h.sharedBins}
+            onChange={(v) =>
+              oneUndoStep(() => {
+                if (!v) return u((o) => void (o.sharedBins = undefined));
+                // every histogram of the panel takes this one's bin settings and an automatic range
+                const own = { binMode: h.binMode, binCount: h.binCount, binWidth: h.binWidth };
+                useStore.getState().updateGraph(graph.id, (g) => {
+                  for (const p of g.layers.find((l) => l.id === layer.id)?.plots ?? []) {
+                    if (p.type !== "histogram" || p.histogram?.display === "cdf") continue;
+                    if (!p.histogram) p.histogram = defaultHistogramOptions();
+                    Object.assign(p.histogram, own, { sharedBins: true, rangeAuto: true });
+                  }
+                });
+              })
+            }
+          />
         </Row>
       )}
       <Row label="">
@@ -1525,6 +1569,11 @@ function HistogramFields({ graph, layer, plot, upd }: { graph: Graph; layer: Lay
       <Row label="">
         <CheckField label="Filled bars" checked={h.filled} onChange={(v) => u((o) => void (o.filled = v))} />
       </Row>
+      {h.filled && (
+        <Row label="Fill opacity" title="Transparency of the bar fill: 100 % is opaque; lower values show the histograms behind this one">
+          <OpacityField value={h.fillOpacity ?? 1} onChange={(v) => upd((p) => void ((p.histogram ??= defaultHistogramOptions()).fillOpacity = v >= 1 ? undefined : v))} />
+        </Row>
+      )}
     </Group>
   );
 }

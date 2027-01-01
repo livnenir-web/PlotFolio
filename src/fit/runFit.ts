@@ -1,7 +1,7 @@
 import { useStore, oneUndoStep } from "../model/store";
 import { newColumn, newPlot, uid, uniqueName } from "../model/defaults";
 import type { Column, FitLabelOptions, FitSpec, Layer, Plot, Project, Sheet } from "../model/types";
-import { DEFAULT_HISTOGRAM, getPlotData, histogramBins } from "../graph/data";
+import { getPlotData, plotBins } from "../graph/data";
 import { BUILTIN_FUNCTIONS, compileCustom, extent, polynomialDef, type FitFunctionDef } from "./functions";
 import { curveXs, fitCurve, refineXs, turningPoints, logOf, positivePoints, predictWithBand, weightablePoints, type FitResult } from "./engine";
 import { peakLabelText, syncFitLabel, syncPeakLabels } from "./label";
@@ -62,7 +62,7 @@ export function canFit(plot: Plot): boolean {
 export function fitData(project: Project, plot: Plot): { x: number[]; y: number[]; yErr?: number[] } {
   const d = getPlotData(project, plot);
   if (plot.type !== "histogram") return d;
-  const bins = histogramBins(d.y, plot.histogram ?? DEFAULT_HISTOGRAM);
+  const bins = plotBins(project, plot);
   return { x: bins.map((b) => (b.x0 + b.x1) / 2), y: bins.map((b) => b.value) };
 }
 
@@ -274,7 +274,8 @@ function reportSheet(name: string, out: FitOutcome, req: FitRequest, sourcePlotN
     f6(result.chi2),
     f6(result.reducedChi2),
     ...(result.warning ? [result.warning] : []),
-    result.converged ? "yes" : "no",
+    // "yes" alone would read as "the result is sound" beside a note that says some parameters are not
+    result.converged ? (result.warning ? "yes, but see Note" : "yes") : "no",
   ];
   const lost = new Set(result.undetermined ?? []);
   const errors: Column["values"] = [...result.errors.map((e, i) => (lost.has(i) ? "not determined" : f6(e))), ...areas.map((a) => f6(a.error)), ...new Array(names.length - result.errors.length - areas.length).fill(null)];
@@ -391,7 +392,7 @@ export function applyFit(req: FitRequest, mode: "user" | "refit" = "user"): { pl
       }
       if (fitPlot && l.texts.some((t) => t.peakOf?.id === plotId)) {
         if (next.texts === l.texts) next.texts = l.texts.map((t) => ({ ...t }));
-        syncPeakLabels(next, fitPlot);
+        syncPeakLabels(next, fitPlot, l.plots.find((p) => p.id === plotId)?.fit);
       }
       const layers = g.layers.map((x) => (x.id === l.id ? next : x));
       const graphs = project.graphs.map((x) => (x.id === g.id ? { ...g, layers } : x));
